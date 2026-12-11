@@ -76,12 +76,28 @@ export function createProvider({ apiKey, allowedBoards = null, mockFile = null }
   return {
     async getSnapshot(player) {
       const platform = player.platform ?? 'uplay';
-      const profile = await client.players.getProfile({
+      const params = {
         nameOnPlatform: player.ubisoft,
         platformType: platform,
         platform_families: PLATFORM_FAMILY[platform] ?? 'pc',
-      });
-      return normalizeProfile(profile, allowedBoards);
+      };
+      // Ett nytt försök vid tillfälliga serverfel (5xx) innan vi ger upp för den här körningen.
+      for (let attempt = 1; ; attempt++) {
+        try {
+          const profile = await client.players.getProfile(params);
+          return normalizeProfile(profile, allowedBoards);
+        } catch (err) {
+          const status = err.response?.status;
+          const body = err.response?.data;
+          const detail = body == null ? '' : (typeof body === 'string' ? body : JSON.stringify(body)).slice(0, 300);
+          console.warn(`API-svar för ${player.ubisoft}: status ${status ?? '?'}${detail ? `, svar: ${detail}` : ''}`);
+          if (attempt < 2 && status >= 500) {
+            await new Promise((r) => setTimeout(r, 4000));
+            continue;
+          }
+          throw err;
+        }
+      }
     },
   };
 }
