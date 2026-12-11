@@ -1,0 +1,17 @@
+{
+  "name": "r6-friendtracker",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Samlad R6-statistik för ett gäng som spelar tillsammans. Uppdateras bara när alla på whitelisten spelat samma match.",
+  "type": "module",
+  "scripts": {
+    "track": "node src/track.js",
+    "test": "node --test"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "r6-data.js": "^3.3.1"
+  }
+}

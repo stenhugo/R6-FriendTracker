@@ -1,0 +1,91 @@
+// Körs av GitHub Actions var 10:e minut.
+// 1. Läser och dekrypterar förra tillståndet  2. hämtar allas statistik
+// 3. kör matchlogiken  4. krypterar och sparar bara om något ändrats.
+import { readFileSync, writeFileSync, existsSync, appendFileSync } from 'node:fs';
+import { pathToFileURL } from 'node:url';
+import { encrypt, decrypt } from './crypto.js';
+import { createProvider } from './provider.js';
+import { step, emptyState, playerId } from './detect.js';
+
+const env = process.env;
+const DATA_FILE = env.DATA_FILE || 'docs/data.enc.json';
+
+export function parsePlayers(raw) {
+  if (!raw || !raw.trim()) throw new Error('PLAYERS saknas. Lägg whitelisten som GitHub Secret (se README).');
+  const text = raw.trim();
+  let list;
+  if (text.startsWith('[')) {
+    list = JSON.parse(text);
+  } else {
+    // Enkelt format: "Smeknamn:UbisoftNamn" separerade med komma eller ny rad.
+    list = text.split(/[\n,]+/).map((x) => x.trim()).filter(Boolean).map((item) => {
+      const [a, b] = item.split(':').map((x) => x.trim());
+      return b ? { nick: a, ubisoft: b } : { ubisoft: a };
+    });
+  }
+  list = list.map((p) => ({ ubisoft: p.ubisoft, platform: p.platform || 'uplay', nick: p.nick || p.ubisoft }));
+  if (list.some((p) => !p.ubisoft)) throw new Error('Varje spelare i PLAYERS måste ha ett "ubisoft"-namn.');
+  return list;
+}
+
+function setOutput(name, value) {
+  if (env.GITHUB_OUTPUT) appendFileSync(env.GITHUB_OUTPUT, `${name}=${value}\n`);
+}
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+async function main() {
+  const password = env.SITE_PASSWORD;
+  if (!password) throw new Error('SITE_PASSWORD saknas.');
+  if (password.length < 12) console.warn('Varning: lösenordet är kort. Använd minst 12 tecken, gärna en hel mening.');
+
+  const players = parsePlayers(env.PLAYERS);
+  const now = env.NOW || new Date().toISOString();
+  const allowedBoards = env.BOARDS ? env.BOARDS.split(',').map((b) => b.trim()).filter(Boolean) : null;
+
+  let state = emptyState(now);
+  if (existsSync(DATA_FILE)) {
+    const file = JSON.parse(readFileSync(DATA_FILE, 'utf8'));
+    if (file.data) {
+      try {
+        state = decrypt(file, password);
+      } catch {
+        throw new Error('Kunde inte dekryptera datafilen. Har SITE_PASSWORD ändrats? Ta bort docs/data.enc.json för att börja om.');
+      }
+    }
+  }
+
+  const provider = createProvider({ apiKey: env.R6_API_KEY, allowedBoards, mockFile: env.R6_MOCK_FILE });
+  const snapshots = {};
+  for (const p of players) {
+    try {
+      snapshots[playerId(p)] = await provider.getSnapshot(p);
+    } catch (err) {
+      // Tillfälligt fel hos API:t: hoppa över den här körningen utan att röra datan.
+      console.warn(`Kunde inte hämta ${p.ubisoft}: ${err.message}. Försöker igen nästa körning.`);
+      setOutput('changed', 'false');
+      return;
+    }
+    if (!env.R6_MOCK_FILE) await sleep(1500);
+  }
+
+  const before = JSON.stringify(state);
+  const { state: next, event } = step(state, players, snapshots, now, { graceRuns: Number(env.GRACE_RUNS) || 3 });
+  console.log(`Händelse: ${event}`);
+
+  if (JSON.stringify(next) === before) {
+    console.log('Ingen förändring, inget sparas.');
+    setOutput('changed', 'false');
+    return;
+  }
+  writeFileSync(DATA_FILE, JSON.stringify(encrypt(next, password)) + '\n');
+  console.log(`Sparade ${DATA_FILE}.`);
+  setOutput('changed', 'true');
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  main().catch((err) => {
+    console.error(err.message);
+    process.exit(1);
+  });
+}

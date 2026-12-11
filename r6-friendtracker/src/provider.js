@@ -1,0 +1,87 @@
+// Hämtar statistik via r6-data.js (r6.arenyze.com) och gör om den till ett enkelt format:
+// { seasonId, boards: { ranked: { wins, losses, abandons, kills, deaths }, standard: {...}, ... } }
+import { readFileSync } from 'node:fs';
+import r6pkg from 'r6-data.js';
+
+const { R6Client } = r6pkg;
+
+export function normalizeProfile(profile, allowedBoards = null) {
+  const families = profile?.stats?.platform_families_full_profiles
+    ?? profile?.platform_families_full_profiles
+    ?? [];
+  const boards = {};
+  let seasonId = 0;
+
+  for (const family of families) {
+    for (const board of family.board_ids_full_profiles ?? []) {
+      const id = board.board_id;
+      if (allowedBoards && !allowedBoards.includes(id)) continue;
+      const profiles = board.full_profiles ?? [];
+      if (!profiles.length) continue;
+      // Nyaste säsongen för just den här tavlan.
+      const latest = profiles.reduce((a, b) => ((b.season_id ?? 0) > (a.season_id ?? 0) ? b : a));
+      const ss = latest.season_statistics ?? {};
+      const mo = ss.match_outcomes ?? {};
+      const p = latest.profile ?? {};
+      const entry = {
+        wins: num(mo.wins ?? p.wins),
+        losses: num(mo.losses ?? p.losses),
+        abandons: num(mo.abandons ?? p.abandon),
+        kills: num(ss.kills ?? p.kills),
+        deaths: num(ss.deaths ?? p.deaths),
+      };
+      // Rankpoäng finns bara för ranked. Saknas de lämnas fälten bort.
+      if (p.rank_points != null) {
+        entry.rp = num(p.rank_points);
+        entry.rank = num(p.rank);
+      }
+      const prev = boards[id];
+      boards[id] = prev ? sumEntries(prev, entry) : entry;
+      seasonId = Math.max(seasonId, latest.season_id ?? 0);
+    }
+  }
+  return { seasonId, boards };
+}
+
+function num(v) {
+  const n = Number(v);
+  return Number.isFinite(n) ? n : 0;
+}
+
+function sumEntries(a, b) {
+  const out = {};
+  for (const k of ['wins', 'losses', 'abandons', 'kills', 'deaths']) out[k] = (a[k] ?? 0) + (b[k] ?? 0);
+  // RP och rank summeras inte, högsta värdet gäller.
+  for (const k of ['rp', 'rank']) if (a[k] != null || b[k] != null) out[k] = Math.max(a[k] ?? 0, b[k] ?? 0);
+  return out;
+}
+
+const PLATFORM_FAMILY = { uplay: 'pc', psn: 'psn', xbl: 'xbl' };
+
+export function createProvider({ apiKey, allowedBoards = null, mockFile = null }) {
+  if (mockFile) {
+    // Används i tester: filen innehåller { "<ubisoftnamn>": <profilsvar> }.
+    return {
+      async getSnapshot(player) {
+        const all = JSON.parse(readFileSync(mockFile, 'utf8'));
+        const profile = all[player.ubisoft];
+        if (!profile) throw new Error(`Mock saknar spelaren ${player.ubisoft}`);
+        return normalizeProfile(profile, allowedBoards);
+      },
+    };
+  }
+
+  if (!apiKey) throw new Error('R6_API_KEY saknas. Skapa en nyckel på r6.arenyze.com och lägg den som GitHub Secret.');
+  const client = new R6Client({ apiKey });
+  return {
+    async getSnapshot(player) {
+      const platform = player.platform ?? 'uplay';
+      const profile = await client.players.getProfile({
+        nameOnPlatform: player.ubisoft,
+        platformType: platform,
+        platform_families: PLATFORM_FAMILY[platform] ?? 'pc',
+      });
+      return normalizeProfile(profile, allowedBoards);
+    },
+  };
+}
