@@ -35,6 +35,13 @@ function setOutput(name, value) {
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 async function main() {
+  // Innan secrets är inlagda: avsluta lugnt i stället för att misslyckas var 10:e minut.
+  const missing = ['R6_API_KEY', 'SITE_PASSWORD', 'PLAYERS'].filter((k) => !env[k] && !(k === 'R6_API_KEY' && env.R6_MOCK_FILE));
+  if (missing.length) {
+    console.log(`Inte konfigurerad än, saknar: ${missing.join(', ')}. Lägg in dem under Settings → Secrets and variables → Actions.`);
+    setOutput('changed', 'false');
+    return;
+  }
   const password = env.SITE_PASSWORD;
   if (!password) throw new Error('SITE_PASSWORD saknas.');
   if (password.length < 12) console.warn('Varning: lösenordet är kort. Använd minst 12 tecken, gärna en hel mening.');
