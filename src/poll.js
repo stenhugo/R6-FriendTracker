@@ -78,10 +78,10 @@ export async function runOnce({ state, players, provider, now, opts = {}, pauseM
     const p = players[i];
     snapshots[ids[i]] = await fetchOne(p);
     if (!hasPlayed(snapshots[ids[i]], state.baseline[ids[i]])) {
-      log(`Kollade ${p.ubisoft}: inget nytt.`);
+      log(`Kollade spelare ${i + 1} av ${players.length}: inget nytt.`);
       return { state, event: 'idle', calls };
     }
-    log(`${p.ubisoft} har spelat. Hämtar resten.`);
+    log(`Spelare ${i + 1} av ${players.length} har spelat. Hämtar resten.`);
   }
 
   for (let i = 0; i < players.length; i++) {

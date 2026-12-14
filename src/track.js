@@ -82,7 +82,8 @@ async function main() {
     });
   } catch (err) {
     // Tillfälligt fel hos API:t: hoppa över den här körningen utan att röra datan.
-    console.warn(`Kunde inte hämta statistik: ${err.message}. Försöker igen nästa körning.`);
+    const msg = players.reduce((m, p) => m.split(p.ubisoft).join('<spelare>'), String(err.message));
+    console.warn(`Kunde inte hämta statistik: ${msg}. Försöker igen nästa körning.`);
     setOutput('changed', 'false');
     return;
   }

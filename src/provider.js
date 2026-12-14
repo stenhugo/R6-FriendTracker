@@ -90,7 +90,8 @@ export function createProvider({ apiKey, allowedBoards = null, mockFile = null }
           const status = err.response?.status;
           const body = err.response?.data;
           const detail = body == null ? '' : (typeof body === 'string' ? body : JSON.stringify(body)).slice(0, 300);
-          console.warn(`API-svar för ${player.ubisoft}: status ${status ?? '?'}${detail ? `, svar: ${detail}` : ''}`);
+          // Inga spelarnamn i loggen: repot är publikt och loggarna syns för alla.
+          console.warn(`API-svar: status ${status ?? '?'}${detail ? `, svar: ${detail.split(player.ubisoft).join('<spelare>')}` : ''}`);
           if (attempt < 2 && status >= 500) {
             await new Promise((r) => setTimeout(r, 4000));
             continue;
