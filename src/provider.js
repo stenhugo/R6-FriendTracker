@@ -88,6 +88,11 @@ export function createProvider({ apiKey, allowedBoards = null, mockFile = null }
       for (let attempt = 1; ; attempt++) {
         try {
           const profile = await client.players.getProfile(params);
+          // Felsökning: visa API:ts metadata (t.ex. cache) utan spelarnamn.
+          if (profile?.meta) {
+            const meta = JSON.stringify(profile.meta).split(player.ubisoft).join('<spelare>').slice(0, 400);
+            console.log(`API-meta: ${meta}`);
+          }
           return normalizeProfile(profile, allowedBoards);
         } catch (err) {
           const status = err.response?.status;
