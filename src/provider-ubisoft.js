@@ -91,7 +91,7 @@ export function createUbisoftProvider({
       throw new UbisoftError('Kontot har tvåstegsverifiering påslagen. Stäng av den för trackerns Ubisoft-konto.', 409);
     }
     const why = r.status === 401 ? 'fel e-post eller lösenord'
-      : r.status === 429 ? 'för många inloggningar, Ubisoft spärrar en stund'
+      : r.status === 429 ? 'Ubisoft spärrar just den här GitHub-servern (för många anrop från samma IP), nästa körning får oftast en annan'
       : `status ${r.status}`;
     throw new UbisoftError(`Ubisoft-inloggning misslyckades: ${why}. Svar: ${(r.text || '').slice(0, 200)}`, r.status);
   }
@@ -102,7 +102,7 @@ export function createUbisoftProvider({
     if (valid && !forceNew) return s;
     let lastErr;
     for (const app of appIds) {
-      try { return await login(app); } catch (e) { lastErr = e; if (e.status === 401 || e.status === 409) throw e; }
+      try { return await login(app); } catch (e) { lastErr = e; if ([401, 409, 429].includes(e.status)) throw e; }
     }
     throw lastErr;
   }

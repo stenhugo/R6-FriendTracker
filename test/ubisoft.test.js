@@ -118,6 +118,14 @@ test('fel lösenord ger tydligt fel (status 401)', async () => {
   await assert.rejects(p.getSnapshots(players), (e) => e instanceof UbisoftError && e.status === 401 && /fel e-post eller lösenord/.test(e.message));
 });
 
+test('429 vid inloggning → ger upp direkt utan att prova fler app-ID', async () => {
+  let logins = 0;
+  const fetchImpl = async () => { logins++; return { status: 429, text: async () => '{"message":"Too many calls per IP address."}' }; };
+  const p = createUbisoftProvider({ email: 'e', password: 'p', fetchImpl });
+  await assert.rejects(p.getSnapshots(players), (e) => e.status === 429);
+  assert.equal(logins, 1);
+});
+
 test('tvåstegsverifiering ger tydligt fel', async () => {
   const { fetchImpl } = fakeUbisoft({}, { twoFactor: true });
   const p = createUbisoftProvider({ email: 'e', password: 'p', fetchImpl });
