@@ -77,6 +77,9 @@ export async function runOnce({ state, players, provider, now, opts = {}, pauseM
     const i = probeIndex(now, players.length, opts.intervalMinutes);
     const p = players[i];
     snapshots[ids[i]] = await fetchOne(p);
+    const sn = snapshots[ids[i]];
+    const total = (x) => Object.values(x?.boards ?? {}).reduce((a, b) => a + (b.wins ?? 0) + (b.losses ?? 0) + (b.abandons ?? 0), 0);
+    log(`Spelare ${i + 1} av ${players.length}: ${total(sn)} matcher i säsongen (vid startpunkten ${total(state.baseline[ids[i]])}), Ubisoft uppdaterade senast ${sn.updatedAt ?? 'okänt'}.`);
     if (!hasPlayed(snapshots[ids[i]], state.baseline[ids[i]])) {
       log(`Kollade spelare ${i + 1} av ${players.length}: inget nytt.`);
       return { state, event: 'idle', calls };

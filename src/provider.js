@@ -11,6 +11,7 @@ export function normalizeProfile(profile, allowedBoards = null) {
     ?? [];
   const boards = {};
   let seasonId = 0;
+  let updatedAt = null;
 
   for (const family of families) {
     for (const board of family.board_ids_full_profiles ?? []) {
@@ -38,9 +39,11 @@ export function normalizeProfile(profile, allowedBoards = null) {
       const prev = boards[id];
       boards[id] = prev ? sumEntries(prev, entry) : entry;
       seasonId = Math.max(seasonId, latest.season_id ?? 0);
+      if (p.update_time && (!updatedAt || p.update_time > updatedAt)) updatedAt = p.update_time;
     }
   }
-  return { seasonId, boards };
+  // updatedAt används bara för felsökning i loggen, inte i matchlogiken.
+  return updatedAt ? { seasonId, boards, updatedAt } : { seasonId, boards };
 }
 
 function num(v) {
