@@ -2,7 +2,7 @@ name: Tracker
 
 on:
   schedule:
-    - cron: '*/10 * * * *'   # var 10:e minut (GitHub kan försena några minuter)
+    - cron: '*/15 * * * *'   # var 15:e minut (GitHub kan försena några minuter)
   workflow_dispatch:          # knappen "Run workflow" under Actions
   push:
     branches: [main]
@@ -42,6 +42,8 @@ jobs:
           BOARDS: ${{ vars.BOARDS }}
           GRACE_RUNS: ${{ vars.GRACE_RUNS }}
           MIN_PLAYERS: ${{ vars.MIN_PLAYERS }}
+          ACTIVE_HOURS: ${{ vars.ACTIVE_HOURS }}
+          TIMEZONE: ${{ vars.TIMEZONE }}
 
       - name: Spara datafilen
         if: steps.track.outputs.changed == 'true'

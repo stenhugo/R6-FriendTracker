@@ -1,11 +1,12 @@
-// Körs av GitHub Actions var 10:e minut.
-// 1. Läser och dekrypterar förra tillståndet  2. hämtar allas statistik
+// Körs av GitHub Actions var 15:e minut.
+// 1. Läser och dekrypterar förra tillståndet  2. hämtar statistik sparsamt (se poll.js)
 // 3. kör matchlogiken  4. krypterar och sparar bara om något ändrats.
 import { readFileSync, writeFileSync, existsSync, appendFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { encrypt, decrypt } from './crypto.js';
 import { createProvider } from './provider.js';
-import { step, emptyState, playerId } from './detect.js';
+import { emptyState } from './detect.js';
+import { runOnce } from './poll.js';
 
 const env = process.env;
 const DATA_FILE = env.DATA_FILE || 'docs/data.enc.json';
@@ -32,10 +33,8 @@ function setOutput(name, value) {
   if (env.GITHUB_OUTPUT) appendFileSync(env.GITHUB_OUTPUT, `${name}=${value}\n`);
 }
 
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-
 async function main() {
-  // Innan secrets är inlagda: avsluta lugnt i stället för att misslyckas var 10:e minut.
+  // Innan secrets är inlagda: avsluta lugnt i stället för att misslyckas varje körning.
   const missing = ['R6_API_KEY', 'SITE_PASSWORD', 'PLAYERS'].filter((k) => !env[k] && !(k === 'R6_API_KEY' && env.R6_MOCK_FILE));
   if (missing.length) {
     console.log(`Inte konfigurerad än, saknar: ${missing.join(', ')}. Lägg in dem under Settings → Secrets and variables → Actions.`);
@@ -63,22 +62,32 @@ async function main() {
   }
 
   const provider = createProvider({ apiKey: env.R6_API_KEY, allowedBoards, mockFile: env.R6_MOCK_FILE });
-  const snapshots = {};
-  for (const p of players) {
-    try {
-      snapshots[playerId(p)] = await provider.getSnapshot(p);
-    } catch (err) {
-      // Tillfälligt fel hos API:t: hoppa över den här körningen utan att röra datan.
-      console.warn(`Kunde inte hämta ${p.ubisoft}: ${err.message}. Försöker igen nästa körning.`);
-      setOutput('changed', 'false');
-      return;
-    }
-    if (!env.R6_MOCK_FILE) await sleep(1500);
-  }
-
   const before = JSON.stringify(state);
-  const { state: next, event } = step(state, players, snapshots, now, { graceRuns: Number(env.GRACE_RUNS) || 3, minPlayers: Number(env.MIN_PLAYERS) || 2 });
-  console.log(`Händelse: ${event}`);
+  let result;
+  try {
+    result = await runOnce({
+      state,
+      players,
+      provider,
+      now,
+      pauseMs: env.R6_MOCK_FILE ? 0 : 1500,
+      log: (m) => console.log(m),
+      opts: {
+        graceRuns: Number(env.GRACE_RUNS) || 3,
+        minPlayers: Number(env.MIN_PLAYERS) || 2,
+        activeHours: env.ACTIVE_HOURS || '16-2',
+        timeZone: env.TIMEZONE || 'Europe/Stockholm',
+        intervalMinutes: 15,
+      },
+    });
+  } catch (err) {
+    // Tillfälligt fel hos API:t: hoppa över den här körningen utan att röra datan.
+    console.warn(`Kunde inte hämta statistik: ${err.message}. Försöker igen nästa körning.`);
+    setOutput('changed', 'false');
+    return;
+  }
+  const { state: next, event, calls } = result;
+  console.log(`Händelse: ${event} (${calls} API-anrop)`);
 
   if (JSON.stringify(next) === before) {
     console.log('Ingen förändring, inget sparas.');
