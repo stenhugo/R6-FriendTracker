@@ -1,6 +1,6 @@
 # R6 Friendtracker
 
-Samlad Rainbow Six Siege-statistik för ett gäng som spelar tillsammans. Statistiken uppdateras **bara när alla på whitelisten har spelat samma match**. Soloomgångar räknas aldrig in.
+Samlad Rainbow Six Siege-statistik för ett gäng som spelar tillsammans. En match räknas när **minst två på whitelisten** har spelat den tillsammans, oavsett om ni är 2, 3, 4 eller 5. Soloomgångar räknas aldrig in.
 
 All data krypteras innan den sparas. Repot och hemsidan kan därför vara publika, men bara den som har lösenordet kan se statistiken.
 
@@ -13,10 +13,11 @@ All data krypteras innan den sparas. Repot och hemsidan kan därför vara publik
 
 1. GitHub Actions kör `src/track.js` var 10:e minut.
 2. Skriptet hämtar allas säsongsstatistik via [r6-data.js](https://www.npmjs.com/package/r6-data.js) (r6.arenyze.com).
-3. Det jämför med förra ögonblicksbilden. Om **alla** har spelat lika många nya matcher med **samma resultat** i samma spelläge räknas skillnaden (kills, deaths, vinster, förluster) in.
-4. Om bara några har uppdaterats väntar skriptet upp till 3 körningar (cirka 30 min), eftersom Ubisoft kan släpa. Matchar det fortfarande inte spelade någon solo, och den omgången kastas.
-5. Allt krypteras med AES-256-GCM (nyckel från ditt lösenord via PBKDF2) och sparas i `docs/data.enc.json`.
-6. Hemsidan (`docs/index.html`) laddar filen och dekrypterar den i webbläsaren när man skriver lösenordet.
+3. Det jämför med förra ögonblicksbilden och ser vilka som har spelat nya matcher.
+4. Det väntar sedan en körning till (cirka 10 min) så att Ubisoft hinner uppdatera alla som var med. Har något fortfarande ändrats väntar det igen, men högst 3 körningar.
+5. De som har exakt samma resultat (lika många vinster, förluster och avbrutna matcher i samma spelläge) räknas som en grupp som spelade ihop. Varje grupp med minst 2 spelare blir en match på sidan, med bara de spelare som var med. Den som spelade ensam räknas inte.
+6. Allt krypteras med AES-256-GCM (nyckel från ditt lösenord via PBKDF2) och sparas i `docs/data.enc.json`.
+7. Hemsidan (`docs/index.html`) laddar filen och dekrypterar den i webbläsaren när man skriver lösenordet.
 
 ## Kom igång
 
@@ -59,7 +60,8 @@ Lägg dem under **Settings → Secrets and variables → Actions → Variables**
 | Namn | Exempel | Vad |
 |---|---|---|
 | `BOARDS` | `ranked,standard` | Bara räkna vissa spellägen. Tomt betyder alla. |
-| `GRACE_RUNS` | `3` | Hur många körningar skriptet väntar på att alla ska uppdateras. |
+| `GRACE_RUNS` | `3` | Hur många körningar skriptet som mest väntar innan matchen avgörs. |
+| `MIN_PLAYERS` | `2` | Minsta antal från whitelisten som måste ha spelat ihop för att matchen ska räknas. |
 
 ## Bra att veta
 - **Ny säsong:** Ubisoft nollställer säsongsstatistiken. Trackern märker det, sätter en ny baslinje och behåller allt ni redan samlat.

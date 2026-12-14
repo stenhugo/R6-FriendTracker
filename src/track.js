@@ -77,7 +77,7 @@ async function main() {
   }
 
   const before = JSON.stringify(state);
-  const { state: next, event } = step(state, players, snapshots, now, { graceRuns: Number(env.GRACE_RUNS) || 3 });
+  const { state: next, event } = step(state, players, snapshots, now, { graceRuns: Number(env.GRACE_RUNS) || 3, minPlayers: Number(env.MIN_PLAYERS) || 2 });
   console.log(`Händelse: ${event}`);
 
   if (JSON.stringify(next) === before) {

@@ -41,6 +41,7 @@ jobs:
           PLAYERS: ${{ secrets.PLAYERS }}
           BOARDS: ${{ vars.BOARDS }}
           GRACE_RUNS: ${{ vars.GRACE_RUNS }}
+          MIN_PLAYERS: ${{ vars.MIN_PLAYERS }}
 
       - name: Spara datafilen
         if: steps.track.outputs.changed == 'true'

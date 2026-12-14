@@ -24,54 +24,105 @@ test('första körningen sätter bara en baslinje', () => {
   assert.equal(r.state.totals.matches, 0);
 });
 
-test('alla fem spelar samma match → räknas', () => {
-  const r = step(init(), players, all((i) => snap(40, { wins: 1, kills: i + 1, deaths: 1 })), 't1');
+// Kör samma ögonblicksbild två gånger: första gången väntar trackern, andra gången
+// har inget ändrats och matchen avgörs.
+function settle(state, snaps, t) {
+  const first = step(state, players, snaps, t + 'a');
+  assert.equal(first.event, 'waiting');
+  return step(first.state, players, snaps, t + 'b');
+}
+
+test('alla fem spelar samma match → räknas efter en stabil körning', () => {
+  const r = settle(init(), all((i) => snap(40, { wins: 1, kills: i + 1, deaths: 1 })), 't1');
   assert.equal(r.event, 'counted');
   assert.equal(r.state.totals.matches, 1);
   assert.equal(r.state.totals.wins, 1);
   assert.equal(r.state.totals.players[ids[2]].kills, 3);
-  assert.equal(r.state.sessions.length, 1);
+  assert.equal(Object.keys(r.state.sessions[0].players).length, 5);
   assert.equal(r.state.pending, null);
 });
 
-test('bara en spelade → väntar, sedan kastas efter grace', () => {
-  let s = init();
-  const solo = all((i) => snap(40, i === 0 ? { wins: 1, kills: 5 } : {}));
-  let r = step(s, players, solo, 't1', { graceRuns: 2 });
-  assert.equal(r.event, 'waiting');
-  r = step(r.state, players, solo, 't2', { graceRuns: 2 });
-  assert.equal(r.event, 'waiting');
-  r = step(r.state, players, solo, 't3', { graceRuns: 2 });
+test('två av fem spelar ihop → räknas med bara de två', () => {
+  const r = settle(init(), all((i) => snap(40, i < 2 ? { wins: 1, kills: 4 + i, deaths: 2 } : {})), 't1');
+  assert.equal(r.event, 'counted');
+  assert.deepEqual(Object.keys(r.state.sessions[0].players), [ids[0], ids[1]]);
+  assert.equal(r.state.totals.players[ids[1]].kills, 5);
+  assert.equal(r.state.totals.players[ids[3]], undefined);
+});
+
+test('tre av fem spelar ihop → räknas med de tre', () => {
+  const r = settle(init(), all((i) => snap(40, [0, 2, 4].includes(i) ? { losses: 1, kills: 3, deaths: 5 } : {})), 't1');
+  assert.equal(r.event, 'counted');
+  assert.equal(Object.keys(r.state.sessions[0].players).length, 3);
+  assert.equal(r.state.totals.losses, 1);
+});
+
+test('bara en spelade → räknas inte, och soloresultatet smittar inte senare matcher', () => {
+  let r = settle(init(), all((i) => snap(40, i === 0 ? { wins: 1, kills: 30 } : {})), 't1');
   assert.equal(r.event, 'discarded');
   assert.equal(r.state.totals.matches, 0);
-  // Soloresultatet ska inte räknas in senare heller.
-  const later = all((i) => snap(40, i === 0 ? { wins: 2, kills: 7 } : { wins: 1, kills: 2 }));
-  r = step(r.state, players, later, 't4');
+  // A har redan wins 1 / kills 30 i baslinjen; nu spelar alla en match ihop.
+  const later = all((i) => snap(40, i === 0 ? { wins: 2, kills: 32 } : { wins: 1, kills: 2 }));
+  r = settle(r.state, later, 't3');
   assert.equal(r.event, 'counted');
   assert.equal(r.state.totals.players[ids[0]].kills, 2);
 });
 
-test('Ubisoft släpar för några → räknas när alla kommit ikapp', () => {
-  let s = init();
-  let r = step(s, players, all((i) => snap(40, i < 3 ? { wins: 1, kills: 2 } : {})), 't1');
+test('två grupper samtidigt med olika resultat → två separata matcher', () => {
+  const snaps = all((i) => snap(40, i < 2 ? { wins: 1, kills: 6 } : { losses: 1, kills: 2, deaths: 6 }));
+  const r = settle(init(), snaps, 't1');
+  assert.equal(r.event, 'counted');
+  assert.equal(r.state.sessions.length, 2);
+  const sizes = r.state.sessions.map((x) => Object.keys(x.players).length).sort();
+  assert.deepEqual(sizes, [2, 3]);
+  assert.equal(r.state.totals.wins, 1);
+  assert.equal(r.state.totals.losses, 1);
+});
+
+test('fyra vann ihop och en förlorade på egen hand → fyra räknas, den femte kastas', () => {
+  const r = settle(init(), all((i) => snap(40, i === 4 ? { losses: 1, kills: 9 } : { wins: 1, kills: 1 })), 't1');
+  assert.equal(r.event, 'counted');
+  assert.equal(r.state.sessions.length, 1);
+  assert.equal(r.state.sessions[0].players[ids[4]], undefined);
+  assert.equal(r.state.totals.players[ids[4]], undefined);
+});
+
+test('Ubisoft släpar för några → väntar tills alla kommit ikapp', () => {
+  let r = step(init(), players, all((i) => snap(40, i < 3 ? { wins: 1, kills: 2 } : {})), 't1');
   assert.equal(r.event, 'waiting');
   r = step(r.state, players, all(() => snap(40, { wins: 1, kills: 2 })), 't2');
+  assert.equal(r.event, 'waiting'); // ändrades sedan förra körningen
+  r = step(r.state, players, all(() => snap(40, { wins: 1, kills: 2 })), 't3');
   assert.equal(r.event, 'counted');
+  assert.equal(Object.keys(r.state.sessions[0].players).length, 5);
   assert.equal(r.state.totals.matches, 1);
 });
 
-test('olika resultat (en vann, en förlorade) → räknas inte', () => {
-  const r = step(init(), players, all((i) => snap(40, i === 4 ? { losses: 1 } : { wins: 1 })), 't1');
-  assert.equal(r.event, 'waiting');
-  assert.equal(r.state.totals.matches, 0);
+test('fortsätter det ändras varje körning avgörs det ändå efter graceRuns', () => {
+  let s = init();
+  let r;
+  for (let n = 1; n <= 3; n++) {
+    r = step(s, players, all((i) => snap(40, i < 2 ? { wins: n, kills: n } : {})), 't' + n, { graceRuns: 3 });
+    assert.equal(r.event, 'waiting');
+    s = r.state;
+  }
+  r = step(s, players, all((i) => snap(40, i < 2 ? { wins: 4, kills: 4 } : {})), 't4', { graceRuns: 3 });
+  assert.equal(r.event, 'counted');
+  assert.equal(r.state.totals.matches, 4);
+});
+
+test('minPlayers kan höjas', () => {
+  let r = step(init(), players, all((i) => snap(40, i < 2 ? { wins: 1 } : {})), 't1', { minPlayers: 3 });
+  r = step(r.state, players, all((i) => snap(40, i < 2 ? { wins: 1 } : {})), 't2', { minPlayers: 3 });
+  assert.equal(r.event, 'discarded');
 });
 
 test('ny säsong → ny baslinje men totalen behålls', () => {
-  let r = step(init(), players, all(() => snap(40, { wins: 1, kills: 3 })), 't1');
+  let r = settle(init(), all(() => snap(40, { wins: 1, kills: 3 })), 't1');
   r = step(r.state, players, all(() => snap(41, {})), 't2');
   assert.equal(r.event, 'season');
   assert.equal(r.state.totals.matches, 1);
-  r = step(r.state, players, all(() => snap(41, { losses: 1, deaths: 1 })), 't3');
+  r = settle(r.state, all(() => snap(41, { losses: 1, deaths: 1 })), 't3');
   assert.equal(r.event, 'counted');
   assert.equal(r.state.totals.matches, 2);
 });
@@ -83,9 +134,19 @@ test('ingen spelade → idle och oförändrat', () => {
   assert.deepEqual(r.state, s);
 });
 
+test('gammalt väntläge utan fingeravtryck (från tidigare version) hanteras', () => {
+  const s = init();
+  s.pending = { since: 't0', runs: 1 };
+  const snaps = all((i) => snap(40, i < 2 ? { wins: 1 } : {}));
+  let r = step(s, players, snaps, 't1');
+  assert.equal(r.event, 'waiting');
+  r = step(r.state, players, snaps, 't2');
+  assert.equal(r.event, 'counted');
+});
+
 test('RP-förändring sparas per spelare och match, även när RP sjunker', () => {
-  let s = step(emptyState('t0'), players, all(() => snap(40, { rp: 2500 })), 't0').state;
-  const r = step(s, players, all((i) => snap(40, { losses: 1, kills: 2, deaths: 4, rp: 2500 - 20 - i })), 't1');
+  const s = step(emptyState('t0'), players, all(() => snap(40, { rp: 2500 })), 't0').state;
+  const r = settle(s, all((i) => snap(40, { losses: 1, kills: 2, deaths: 4, rp: 2500 - 20 - i })), 't1');
   assert.equal(r.event, 'counted');
   assert.equal(r.state.sessions[0].players[ids[0]].rpChange, -20);
   assert.equal(r.state.sessions[0].players[ids[3]].rp, 2477);

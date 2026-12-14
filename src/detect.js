@@ -1,5 +1,6 @@
-// Själva logiken: jämför nya ögonblicksbilder med förra gången och avgör om alla
-// på whitelisten har spelat samma match(er). Ren funktion utan nätverk, så den går att testa.
+// Själva logiken: jämför nya ögonblicksbilder med förra gången och avgör vilka
+// på whitelisten som spelat samma match(er). Minst 2 (minPlayers) krävs för att
+// det ska räknas. Ren funktion utan nätverk, så den går att testa.
 
 const FIELDS = ['wins', 'losses', 'abandons', 'kills', 'deaths'];
 const MAX_SESSIONS = 500;
@@ -70,11 +71,12 @@ function outcomeKey(delta) {
  * @param {Array}  players     whitelist: [{ ubisoft, platform, nick }]
  * @param {object} snapshots   { [playerId]: { seasonId, boards } }
  * @param {string} now         ISO-tid
- * @param {{ graceRuns?: number }} opts
+ * @param {{ graceRuns?: number, minPlayers?: number }} opts
  * @returns {{ state: object, event: string }}
  */
 export function step(state, players, snapshots, now, opts = {}) {
   const graceRuns = opts.graceRuns ?? 3;
+  const minPlayers = Math.max(1, opts.minPlayers ?? 2);
   const s = structuredClone(state);
   const ids = players.map(playerId);
 
@@ -107,17 +109,36 @@ export function step(state, players, snapshots, now, opts = {}) {
   // Något har räknats ner, t.ex. rättad data hos Ubisoft. Börja om.
   if (ids.some((id) => deltas[id].negative)) return rebaseline('reset');
 
-  const anyPlayed = ids.some((id) => deltas[id].matches > 0);
-  if (!anyPlayed) return { state: s, event: 'idle' };
+  const played = ids.filter((id) => deltas[id].matches > 0);
+  if (!played.length) return { state: s, event: 'idle' };
 
-  const allPlayed = ids.every((id) => deltas[id].matches > 0);
-  const firstKey = outcomeKey(deltas[ids[0]]);
-  const sameOutcome = ids.every((id) => outcomeKey(deltas[id]) === firstKey);
+  // Vänta tills ingenting har ändrats under en hel körning. Då har Ubisoft hunnit
+  // uppdatera alla som var med, och vi vet vilka som spelade ihop.
+  const fingerprint = JSON.stringify(played.map((id) => [id, deltas[id].boards]));
+  const stable = s.pending && s.pending.fp === fingerprint;
+  if (!stable && !(s.pending && s.pending.runs >= graceRuns)) {
+    s.pending = { since: s.pending?.since ?? now, runs: (s.pending?.runs ?? 0) + 1, fp: fingerprint };
+    s.lastEvent = { at: now, type: 'waiting' };
+    s.updatedAt = now;
+    return { state: s, event: 'waiting' };
+  }
 
-  if (allPlayed && sameOutcome) {
-    const seasonId = snapshots[ids[0]].seasonId;
-    for (const board of Object.keys(deltas[ids[0]].boards)) {
-      const ref = deltas[ids[0]].boards[board];
+  // Gruppera efter matchresultat per spelläge. De som har exakt samma resultat
+  // spelade (med största sannolikhet) samma match(er) tillsammans.
+  const groups = new Map();
+  for (const id of played) {
+    const key = outcomeKey(deltas[id]);
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(id);
+  }
+
+  let counted = 0;
+  const seasonId = snapshots[played[0]].seasonId;
+  for (const members of groups.values()) {
+    if (members.length < minPlayers) continue; // spelade på egen hand
+    const first = deltas[members[0]];
+    for (const board of Object.keys(first.boards)) {
+      const ref = first.boards[board];
       const session = {
         at: now,
         seasonId,
@@ -128,7 +149,7 @@ export function step(state, players, snapshots, now, opts = {}) {
         abandons: ref.abandons,
         players: {},
       };
-      for (const id of ids) {
+      for (const id of members) {
         const d = deltas[id].boards[board];
         session.players[id] = { kills: d.kills, deaths: d.deaths };
         if (d.rpNow != null && d.rpNow > 0) {
@@ -144,21 +165,9 @@ export function step(state, players, snapshots, now, opts = {}) {
       s.totals.losses += ref.losses;
       s.totals.abandons += ref.abandons;
       s.sessions.unshift(session);
+      counted++;
     }
-    s.sessions = s.sessions.slice(0, MAX_SESSIONS);
-    return rebaseline('counted');
   }
-
-  // Alla har inte uppdaterats ännu (Ubisoft kan släpa några minuter) – vänta lite.
-  if (!s.pending) {
-    s.pending = { since: now, runs: 1 };
-  } else if (s.pending.runs < graceRuns) {
-    s.pending.runs += 1;
-  } else {
-    // Matchade aldrig ihop: någon spelade på egen hand. Räkna inte, börja om.
-    return rebaseline('discarded');
-  }
-  s.lastEvent = { at: now, type: 'waiting' };
-  s.updatedAt = now;
-  return { state: s, event: 'waiting' };
+  s.sessions = s.sessions.slice(0, MAX_SESSIONS);
+  return rebaseline(counted ? 'counted' : 'discarded');
 }

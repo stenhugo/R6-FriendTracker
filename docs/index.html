@@ -251,7 +251,7 @@
   <div id="content"></div>
 
   <footer>
-    Räknar bara matcher där alla på whitelisten spelat tillsammans. Kollar efter nya matcher var tionde minut.<br>
+    Räknar matcher där minst två på whitelisten spelat tillsammans. Kollar efter nya matcher var tionde minut.<br>
     Ett fanprojekt, inte kopplat till Ubisoft.
   </footer>
 </main>
@@ -359,7 +359,7 @@
 
     const pend = state?.pending;
     $('pending').classList.toggle('hidden', !pend);
-    if (pend) $('pendingText').textContent = 'Någon har spelat sedan förra koll. Väntar på att allas statistik ska uppdateras innan matchen räknas.';
+    if (pend) $('pendingText').textContent = 'Någon har spelat sedan förra koll. Trackern väntar en körning till för att se vilka som spelade ihop innan matchen räknas.';
 
     const players = state?.players || [];
     const sv = $('seasonSel').value, mv = $('modeSel').value;
@@ -375,21 +375,21 @@
 
     if (!players.length || !sessions.length) {
       $('content').innerHTML = `<div class="panel empty"><strong>Inga gemensamma matcher än</strong>
-        ${players.length ? `Trackern följer ${players.map((p) => esc(p.nick)).join(', ')}. Så fort ni spelar en match tillsammans dyker den upp här.` : 'Trackern har inte körts ännu.'}</div>`;
+        ${players.length ? `Trackern följer ${players.map((p) => esc(p.nick)).join(', ')}. Så fort minst två av er spelar en match tillsammans dyker den upp här.` : 'Trackern har inte körts ännu.'}</div>`;
       return;
     }
 
     const T = { matches: 0, wins: 0, losses: 0, abandons: 0 };
-    const P = Object.fromEntries(players.map((p) => [p.id, { kills: 0, deaths: 0 }]));
+    const P = Object.fromEntries(players.map((p) => [p.id, { kills: 0, deaths: 0, matches: 0, wins: 0 }]));
     for (const s of sessions) {
       T.matches += s.matches; T.wins += s.wins; T.losses += s.losses; T.abandons += s.abandons;
-      for (const [id, v] of Object.entries(s.players)) if (P[id]) { P[id].kills += v.kills; P[id].deaths += v.deaths; }
+      for (const [id, v] of Object.entries(s.players)) if (P[id]) { P[id].kills += v.kills; P[id].deaths += v.deaths; P[id].matches += s.matches; P[id].wins += s.wins; }
     }
     const teamK = Object.values(P).reduce((a, p) => a + p.kills, 0);
     const teamD = Object.values(P).reduce((a, p) => a + p.deaths, 0);
     const winPct = T.matches ? (T.wins / T.matches) * 100 : 0;
 
-    const ranked = players.map((p) => ({ ...p, ...P[p.id], kd: kd(P[p.id].kills, P[p.id].deaths) })).sort((a, b) => b.kd - a.kd);
+    const ranked = players.map((p) => ({ ...p, ...P[p.id], kd: kd(P[p.id].kills, P[p.id].deaths) })).sort((a, b) => (b.matches > 0) - (a.matches > 0) || b.kd - a.kd);
     const maxKd = Math.max(...ranked.map((r) => r.kd), 1);
 
     // Formkurva: senaste 15 matcherna, äldst till vänster.
@@ -438,15 +438,16 @@
           <h2>Spelare</h2>
           <div class="panel">
             <table>
-              <thead><tr><th>Spelare</th><th>Kills</th><th>Deaths</th><th class="hide-sm">Kills/match</th><th>K/D</th></tr></thead>
+              <thead><tr><th>Spelare</th><th>Matcher</th><th>Kills</th><th>Deaths</th><th class="hide-sm">Kills/match</th><th>K/D</th></tr></thead>
               <tbody>
                 ${ranked.map((r, i) => `
                   <tr>
                     <td><div class="who"><span class="rank">${i + 1}</span><span class="avatar">${esc(r.nick.charAt(0).toUpperCase())}</span>
-                      <div><div class="name">${esc(r.nick)}${i === 0 ? '<span class="mvp">MVP</span>' : ''}</div>${r.nick !== r.ubisoft ? `<div class="handle">${esc(r.ubisoft)}</div>` : ''}</div></div></td>
+                      <div><div class="name">${esc(r.nick)}${i === 0 && r.matches > 0 ? '<span class="mvp">MVP</span>' : ''}</div>${r.nick !== r.ubisoft ? `<div class="handle">${esc(r.ubisoft)}</div>` : ''}</div></div></td>
+                    <td class="num">${r.matches}</td>
                     <td class="num">${r.kills}</td>
                     <td class="num">${r.deaths}</td>
-                    <td class="num hide-sm">${fmt(T.matches ? r.kills / T.matches : 0)}</td>
+                    <td class="num hide-sm">${fmt(r.matches ? r.kills / r.matches : 0)}</td>
                     <td class="num ${r.kd >= 1 ? 'kd-good' : 'kd-bad'}">${fmt(r.kd)}<span class="kdbar hide-sm"><i style="width:${(r.kd / maxKd * 100).toFixed(0)}%"></i></span></td>
                   </tr>`).join('')}
               </tbody>
@@ -466,7 +467,7 @@
                   <b class="res badge ${r}">${badgeLabel(s, r)}</b>
                   <div class="when">${esc(dateFmt.format(new Date(s.at)))}</div>
                   <div class="score">${s.wins}–${s.losses}</div>
-                  <div class="mode">${esc(modeName(s.board))}${s.matches > 1 ? ` · ${s.matches} matcher` : ''}</div>
+                  <div class="mode">${esc(modeName(s.board))} · ${Object.keys(s.players).length} spelare${s.matches > 1 ? ` · ${s.matches} matcher` : ''}</div>
                 </li>`;
               }).join('')}
             </ul>
@@ -644,7 +645,7 @@
     return `<details class="match" data-k="${esc(s.at + '|' + s.board)}"${open ? ' open' : ''}>
       <summary>
         <span class="badge ${r}">${badgeLabel(s, r)}</span>
-        <div><div class="mt">${title}</div><div class="ms">${esc(modeName(s.board))} · ${esc(dateFmt.format(new Date(s.at)))}</div></div>
+        <div><div class="mt">${title}</div><div class="ms">${esc(modeName(s.board))} · ${rows.length} av ${Object.keys(nick).length} · ${esc(dateFmt.format(new Date(s.at)))}</div></div>
         <div class="mstat hide-sm"><b>${tk}/${td}</b>lagets K/D</div>
         <div class="mstat">${avgRp != null ? `<b class="${avgRp >= 0 ? 'pos' : 'neg'}">${signed(avgRp)}</b>RP snitt` : `<b>${fmt(kd(tk, td))}</b>K/D`}</div>
         <svg class="chev" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 6l6 6-6 6"/></svg>
