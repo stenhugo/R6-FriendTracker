@@ -32,10 +32,21 @@ jobs:
 
       - run: npm ci
 
+      # Ubisoft-sessionen (krypterad) sparas mellan körningar så att trackern inte loggar in varje gång.
+      - name: Hämta sparad Ubisoft-session
+        uses: actions/cache/restore@v4
+        with:
+          path: .ubi-session.enc.json
+          key: ubi-session-${{ github.run_id }}
+          restore-keys: ubi-session-
+
       - name: Hämta statistik och uppdatera
         id: track
         run: npm run track
         env:
+          UBI_EMAIL: ${{ secrets.UBI_EMAIL }}
+          UBI_PASSWORD: ${{ secrets.UBI_PASSWORD }}
+          UBI_APP_ID: ${{ vars.UBI_APP_ID }}
           R6_API_KEY: ${{ secrets.R6_API_KEY }}
           SITE_PASSWORD: ${{ secrets.SITE_PASSWORD }}
           PLAYERS: ${{ secrets.PLAYERS }}
@@ -44,6 +55,13 @@ jobs:
           MIN_PLAYERS: ${{ vars.MIN_PLAYERS }}
           ACTIVE_HOURS: ${{ vars.ACTIVE_HOURS }}
           TIMEZONE: ${{ vars.TIMEZONE }}
+
+      - name: Spara Ubisoft-sessionen
+        if: always() && hashFiles('.ubi-session.enc.json') != ''
+        uses: actions/cache/save@v4
+        with:
+          path: .ubi-session.enc.json
+          key: ubi-session-${{ github.run_id }}
 
       - name: Spara datafilen
         if: steps.track.outputs.changed == 'true'

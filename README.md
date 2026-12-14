@@ -11,12 +11,10 @@ All data krypteras innan den sparas. Repot och hemsidan kan därför vara publik
 
 ## Så funkar det
 
-1. GitHub Actions kör `src/track.js` var 15:e minut.
-2. Skriptet hämtar statistik via [r6-data.js](https://www.npmjs.com/package/r6-data.js) (r6.arenyze.com), sparsamt för att hålla sig inom gratiskvoten:
-   - **Utanför speltiderna** (standard 16:00–02:00) görs inga anrop alls.
-   - **Under speltiderna** kollas en spelare per körning, en ny i tur och ordning. Har den spelaren spelat hämtas alla fem.
-   - **Medan en match avgörs** hämtas alla varje körning, även efter speltid, tills den är klar.
-   - Det blir ungefär 1 700 anrop i månaden. Gratisplanen tillåter 3 000.
+1. Trackern körs var 15:e minut. GitHubs eget schema är opålitligt, så en extern tjänst (t.ex. cron-job.org) startar workflowet via GitHubs API. Se *Starta trackern var 15:e minut* nedan.
+2. Skriptet hämtar allas statistik **direkt från Ubisoft** i ett enda anrop, med ett eget Ubisoft-konto för trackern. Sessionen sparas krypterad mellan körningarna (i Actions-cachen, inte i repot), så trackern loggar bara in när den gått ut. Spelarnas Ubisoft-ID slås upp en gång och sparas krypterat.
+   - *Reserv:* utan Ubisoft-konto används Arenyze (`R6_API_KEY`). Det fungerar dåligt eftersom Arenyze cachar profilerna i flera timmar.
+   - Byts datakälla sätter trackern en ny startpunkt, så att gammal data inte blandas med ny.
 3. Det jämför med förra ögonblicksbilden och ser vilka som har spelat nya matcher.
 4. Det väntar sedan en körning till (cirka 15 min) så att Ubisoft hinner uppdatera alla som var med. Har något fortfarande ändrats väntar det igen, men högst 3 körningar.
 5. De som har exakt samma resultat (lika många vinster, förluster och avbrutna matcher i samma spelläge) räknas som en grupp som spelade ihop. Varje grupp med minst 2 spelare blir en match på sidan, med bara de spelare som var med. Den som spelade ensam räknas inte.
@@ -25,8 +23,11 @@ All data krypteras innan den sparas. Repot och hemsidan kan därför vara publik
 
 ## Kom igång
 
-### 1. Skaffa en API-nyckel
-Registrera dig på **https://r6.arenyze.com** och skapa en API-nyckel. Den är gratis, och du behöver ingen Ubisoft-inloggning.
+### 1. Skapa ett Ubisoft-konto för trackern
+Skapa ett **nytt** Ubisoft-konto på account.ubisoft.com som bara trackern använder, inte ditt vanliga konto.
+- Det behöver inte äga spelet. Det räcker att kontot finns.
+- **Stäng av tvåstegsverifiering** för just det kontot, annars kan trackern inte logga in.
+- Logga in en gång själv i webbläsaren och godkänn eventuella villkor, så att kontot är "färdigt".
 
 ### 2. Skapa repot
 Skapa ett nytt **publikt** repo på GitHub och ladda upp alla filer i den här mappen. Ett publikt repo ger obegränsade Actions-minuter, och inget känsligt syns eftersom datan är krypterad.
@@ -36,7 +37,8 @@ Gå till **Settings → Secrets and variables → Actions → New repository sec
 
 | Namn | Värde |
 |---|---|
-| `R6_API_KEY` | Nyckeln från r6.arenyze.com |
+| `UBI_EMAIL` | E-posten till trackerns Ubisoft-konto |
+| `UBI_PASSWORD` | Lösenordet till trackerns Ubisoft-konto |
 | `SITE_PASSWORD` | Lösenordet till hemsidan. Använd minst 12 tecken, gärna en hel mening, t.ex. `tunnel-tor äter rälsen till frukost` |
 | `PLAYERS` | Whitelisten, se nedan |
 
@@ -50,10 +52,16 @@ eller som JSON om någon spelar på konsol (`uplay` = PC, `psn`, `xbl`):
  {"nick":"Olle","ubisoft":"OlleTheGreat","platform":"psn"}]
 ```
 
-### 4. Slå på GitHub Pages
+### 4. Starta trackern var 15:e minut
+Skapa en fine-grained token på GitHub (Settings → Developer settings → Personal access tokens) med åtkomst till bara det här repot och **Actions: Read and write**. Skapa sedan ett jobb på cron-job.org som var 15:e minut gör:
+- `POST https://api.github.com/repos/<användare>/<repo>/actions/workflows/tracker.yml/dispatches`
+- Headers: `Authorization: Bearer <token>`, `Accept: application/vnd.github+json`, `Content-Type: application/json`
+- Body: `{"ref":"main"}` (svaret ska vara 204)
+
+### 5. Slå på GitHub Pages
 **Settings → Pages → Build and deployment → Source: GitHub Actions**.
 
-### 5. Kör första gången
+### 6. Kör första gången
 **Actions → Tracker → Run workflow**. Första körningen sätter bara en baslinje. Därefter räknas allt ni spelar tillsammans.
 
 Sidan hamnar på `https://<ditt-användarnamn>.github.io/<repo-namn>/`.
@@ -66,7 +74,8 @@ Lägg dem under **Settings → Secrets and variables → Actions → Variables**
 | `BOARDS` | `ranked,standard` | Bara räkna vissa spellägen. Tomt betyder alla. |
 | `GRACE_RUNS` | `3` | Hur många körningar skriptet som mest väntar innan matchen avgörs. |
 | `MIN_PLAYERS` | `2` | Minsta antal från whitelisten som måste ha spelat ihop för att matchen ska räknas. |
-| `ACTIVE_HOURS` | `16-2` | När trackern letar efter nya matcher. `16-2` = 16:00–02:00, `0-24` = dygnet runt, flera intervall med komma: `12-14,18-2`. |
+| `ACTIVE_HOURS` | `0-24` | När trackern letar efter nya matcher. `16-2` = 16:00–02:00, `0-24` = dygnet runt, flera intervall med komma: `12-14,18-2`. (Med Arenyze är standard `16-2`.) |
+| `UBI_APP_ID` | | Byt bara om Ubisoft-inloggningen slutar fungera och någon tipsar om ett nytt Ubi-AppId. |
 | `TIMEZONE` | `Europe/Stockholm` | Tidszonen för `ACTIVE_HOURS`. |
 
 ## Bra att veta

@@ -73,6 +73,17 @@ export async function runOnce({ state, players, provider, now, opts = {}, pauseM
   }
 
   const snapshots = {};
+
+  // Ubisoft direkt: alla hämtas i ett anrop, så ingen turordning behövs.
+  if (provider.batch) {
+    const before = provider.calls ?? 0;
+    const list = await provider.getSnapshots(players);
+    list.forEach((snap, i) => { snapshots[ids[i]] = snap; });
+    calls += (provider.calls ?? before) - before;
+    const { state: next, event } = step(state, players, snapshots, now, opts);
+    return { state: next, event, calls };
+  }
+
   if (!mustFetchAll) {
     const i = probeIndex(now, players.length, opts.intervalMinutes);
     const p = players[i];
