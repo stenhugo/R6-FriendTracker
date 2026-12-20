@@ -94,7 +94,9 @@ export function pickProbes(players, now, { fixed = [], extra = 1, interval = 20 
   const fixedPlayers = players.filter((p) => fixed.some((n) => matchesName(p, n)));
   const rest = players.filter((p) => !fixedPlayers.includes(p));
   const slot = Math.floor(new Date(now).getTime() / (interval * 60_000));
+  // Saknas någon av de fasta fylls platsen av en till i turordningen, så antalet blir detsamma.
+  const count = extra + (fixed.length - fixedPlayers.length);
   const picked = [];
-  for (let i = 0; i < Math.min(extra, rest.length); i++) picked.push(rest[(slot * extra + i) % rest.length]);
+  for (let i = 0; i < Math.min(count, rest.length); i++) picked.push(rest[(slot * count + i) % rest.length]);
   return { probes: [...fixedPlayers, ...picked], fixedFound: fixedPlayers.length };
 }

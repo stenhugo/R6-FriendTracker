@@ -84,6 +84,8 @@ test('speltid 18-03 och vilka som kollas', () => {
     thirds.push(probes[2].nick);
   }
   assert.equal(new Set(thirds.slice(0, 5)).size, 5); // en ny tredje varje gång
+  // Stavas en fast spelare fel blir det ändå 3 kollade.
+  assert.equal(pickProbes(players, '2026-12-14T18:00:00Z', { fixed: ['Gustav', 'Jonathan'] }).probes.length, 3);
 });
 
 test('kvoten och tidsgränsen', () => {
