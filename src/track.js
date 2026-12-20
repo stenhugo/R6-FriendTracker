@@ -150,6 +150,20 @@ async function main() {
       }
     }
   }
+  // Tillfällig kontroll: stämmer rankgränserna (Koppar V = 1000, 100 RP per division) med Arenyzes ranknamn?
+  if (env.RANK_CHECK === 'true' && state.v === 2) {
+    const tiers = ['COPPER', 'BRONZE', 'SILVER', 'GOLD', 'PLATINUM', 'EMERALD', 'DIAMOND', 'CHAMPION'];
+    const roman = ['V', 'IV', 'III', 'II', 'I'];
+    const guess = (rp) => { const i = Math.floor((rp - 1000) / 100); if (i < 0) return '?'; if (i >= 35) return 'CHAMPION'; return `${tiers[Math.floor(i / 5)]} ${roman[i % 5]}`; };
+    let ok = 0; let bad = 0; const badEx = new Set(); const seen = new Set();
+    for (const p of Object.values(state.players)) for (const m of p.matches) {
+      if (!m.rank) continue;
+      seen.add(String(m.rank).toUpperCase());
+      const g = guess(m.rp);
+      if (String(m.rank).toUpperCase().startsWith(g)) ok++; else { bad++; badEx.add(`${Math.floor(m.rp / 100) * 100}-tal: ${m.rank} (gissat ${g})`); }
+    }
+    console.log(`::notice title=rankcheck::${ok} stämmer, ${bad} stämmer inte. Ranknamn: ${[...seen].join(', ')}. Avvikelser: ${[...badEx].slice(0, 10).join('; ')}`);
+  }
   if (state.v !== 2) console.log('Gammalt dataformat: börjar om med matchhistorik från Arenyze.');
   const before = JSON.stringify(state);
 

@@ -59,6 +59,7 @@ jobs:
           INTERVAL_MINUTES: ${{ vars.INTERVAL_MINUTES }}
           MONTHLY_LIMIT: ${{ vars.MONTHLY_LIMIT }}
           ACTIVE_HOURS: ${{ vars.ACTIVE_HOURS }}
+          RANK_CHECK: 'true'
           ALWAYS_CHECK: ${{ vars.ALWAYS_CHECK || secrets.ALWAYS_CHECK }}
           EXTRA_CHECKS: ${{ vars.EXTRA_CHECKS }}
           TIMEZONE: ${{ vars.TIMEZONE }}
