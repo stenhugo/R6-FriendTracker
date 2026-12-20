@@ -213,6 +213,20 @@
     .hide-sm { display: none; }
     td, th { padding: 11px 10px; }
   }
+  .refresh { display: inline-flex; align-items: center; gap: 8px; color: var(--text); border-color: #ff7a1a77; }
+  .refresh:hover { border-color: var(--accent); }
+  .refresh svg { transition: transform .4s; }
+  .refresh.spin svg { animation: spin 1s linear infinite; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  .refresh:disabled { opacity: .7; cursor: wait; }
+  .banner.ok { background: #3ccf8e14; border-color: #3ccf8e44; color: var(--win); }
+  .banner.bad { background: #ff5a5f14; border-color: #ff5a5f44; color: var(--loss); }
+  td.num { white-space: nowrap; }
+  .tag { font-size: 11px; color: var(--muted); border: 1px solid var(--line); border-radius: 3px; padding: 1px 6px; margin-left: 6px; white-space: nowrap; }
+  .mates { font-size: 12px; color: var(--muted); }
+  .mates b { color: var(--text); font-weight: 600; }
+  .rp-svg text { fill: var(--muted); font-size: 11px; font-family: var(--mono); }
+  @media (prefers-reduced-motion: reduce) { .refresh.spin svg { animation: none; } }
 </style>
 </head>
 <body>
@@ -237,21 +251,22 @@
     <h1 class="brand">R6 <span>Friend</span>tracker</h1>
     <div class="status"><span class="dot"></span><span id="updated"></span></div>
     <div class="spacer"></div>
-    <select class="ghost" id="seasonSel" aria-label="Säsong"></select>
-    <select class="ghost" id="modeSel" aria-label="Spelläge"></select>
+    <button class="ghost refresh" id="refreshBtn" type="button">
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.6-6.4"/><path d="M21 3v6h-6"/></svg>
+      <span>Uppdatera</span>
+    </button>
     <button class="ghost" id="lockBtn" type="button">Lås</button>
   </header>
   <nav class="tabs" id="tabs" aria-label="Vyer"></nav>
 
-  <div class="banner hidden" id="pending">
-    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
-    <span id="pendingText"></span>
-  </div>
+  <div class="banner hidden" id="notice" role="status"><span id="noticeText"></span></div>
 
   <div id="content"></div>
 
   <footer>
-    Räknar matcher där minst två på whitelisten spelat tillsammans. Kollar efter nya matcher var 15:e minut under speltid.<br>
+    Matchhistoriken kommer från Arenyze: de senaste rankade matcherna för varje spelare, med RP efter varje match.
+    En lagmatch är en rankad match där minst två på whitelisten slutade samtidigt med samma resultat.
+    Hämtas var 40:e minut under speltid, eller direkt med Uppdatera.<br>
     Ett fanprojekt, inte kopplat till Ubisoft.
   </footer>
 </main>
@@ -260,28 +275,35 @@
 (() => {
   const MODE_NAMES = { ranked: 'Ranked', standard: 'Unranked', casual: 'Quick Match', event: 'Event', warmup: 'Uppvärmning', arcade: 'Arcade' };
   const modeName = (b) => MODE_NAMES[b] || b.charAt(0).toUpperCase() + b.slice(1);
-  const seasonName = (id) => id ? `Y${Math.floor((id - 1) / 4) + 1}S${((id - 1) % 4) + 1}` : '–';
   const $ = (id) => document.getElementById(id);
-  const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-  const kd = (k, d) => (d ? k / d : k);
+  const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const fmt = (n, dec = 2) => Number(n).toFixed(dec).replace('.', ',');
+  const signed = (n) => (n > 0 ? '+' : n < 0 ? '−' : '±') + Math.abs(n);
+  const kdTxt = (k, d) => (k == null || d == null ? '–' : fmt(d ? k / d : k));
+  const kdCls = (k, d) => (k == null ? 'dim' : (d ? k / d : k) >= 1 ? 'kd-good' : 'kd-bad');
   const dateFmt = new Intl.DateTimeFormat('sv-SE', { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
-  const shortDT = new Intl.DateTimeFormat('sv-SE', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+  const timeFmt = new Intl.DateTimeFormat('sv-SE', { hour: '2-digit', minute: '2-digit' });
+  const dayFmt = new Intl.DateTimeFormat('sv-SE', { day: 'numeric', month: 'short' });
+  const slug = (s) => String(s).toLowerCase().normalize('NFKD').replace(/[^\w]+/g, '-').replace(/^-|-$/g, '') || 'spelare';
+  const initial = (s) => esc(String(s).trim().charAt(0).toUpperCase() || '?');
   const store = {
     get(k) { try { return localStorage.getItem(k); } catch { return null; } },
     set(k, v) { try { localStorage.setItem(k, v); } catch {} },
     del(k) { try { localStorage.removeItem(k); } catch {} },
   };
 
+  const TEAM_WINDOW = 4 * 60 * 1000;   // matcher som slutar inom 4 min räknas som samma match
+  const OTHER_WINDOW = 10 * 60 * 1000; // pass i övriga lägen: samma hämtning
+
   let password = null;
   let state = null;
-  let refreshTimer = null;
-  let histLimit = 10;
-  let rpObserver = null;
-  let openMatches = null; // vilka matcher som är utfällda, så de inte stängs vid omritning
+  let view = null;      // härledd data
+  let reloadTimer = null;
+  let busy = false;
+  const limits = {};    // "visa fler" per lista
 
+  /* ---------- Kryptering och laddning ---------- */
   const b64 = (s) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
-
   async function decryptFile(file, pw) {
     const base = await crypto.subtle.importKey('raw', new TextEncoder().encode(pw), 'PBKDF2', false, ['deriveKey']);
     const key = await crypto.subtle.deriveKey(
@@ -290,7 +312,6 @@
     const plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: b64(file.iv) }, key, b64(file.data));
     return JSON.parse(new TextDecoder().decode(plain));
   }
-
   async function loadFile() {
     if (window.__R6_DATA__) return window.__R6_DATA__; // inbäddad demodata
     const res = await fetch('data.enc.json?t=' + Date.now(), { cache: 'no-store' });
@@ -303,14 +324,13 @@
     btn.disabled = true; btn.textContent = 'Låser upp…'; $('err').textContent = '';
     try {
       const file = await loadFile();
-      if (!file.data) { password = pw; state = null; showApp(); return true; }
-      state = await decryptFile(file, pw);
+      state = file.data ? await decryptFile(file, pw) : null;
       password = pw;
       if ($('remember').checked) store.set('r6ft-pw', pw);
       showApp();
       return true;
     } catch (e) {
-      if (!silent) $('err').textContent = e.message === 'nofile' ? 'Hittade ingen datafil ännu. Har trackern körts?' : 'Fel lösenord.';
+      if (!silent) $('err').textContent = e.message === 'nofile' ? 'Hittar ingen datafil än.' : 'Fel lösenord.';
       return false;
     } finally {
       btn.disabled = false; btn.textContent = 'Lås upp';
@@ -320,370 +340,366 @@
   function showApp() {
     $('lock').classList.add('hidden');
     $('app').classList.remove('hidden');
-    buildFilters();
     render();
-    clearInterval(refreshTimer);
-    refreshTimer = setInterval(refresh, 5 * 60 * 1000);
+    clearInterval(reloadTimer);
+    // Hämta om datafilen då och då, så att sidan hänger med utan att man laddar om.
+    reloadTimer = setInterval(async () => {
+      if (busy) return;
+      try {
+        const file = await loadFile();
+        if (file.data) { state = await decryptFile(file, password); render(); }
+      } catch {}
+    }, 5 * 60 * 1000);
   }
 
-  async function refresh() {
-    try {
-      const file = await loadFile();
-      if (!file.data) return;
-      state = await decryptFile(file, password);
-      buildFilters(); render();
-    } catch {}
+  /* ---------- Härledning: spelare, lagmatcher ---------- */
+  function derive(s) {
+    const order = s?.order ?? Object.keys(s?.players ?? {});
+    const players = order.filter((id) => s.players[id]).map((id) => {
+      const p = s.players[id];
+      return { id, nick: p.nick || id.split(':')[1], slug: slug(p.nick || id), matches: p.matches ?? [], other: p.other ?? [], current: p.current ?? {} };
+    });
+    const seen = new Set();
+    for (const p of players) { while (seen.has(p.slug)) p.slug += '-2'; seen.add(p.slug); }
+    const byId = Object.fromEntries(players.map((p) => [p.id, p]));
+
+    // Rankade lagmatcher: matcher som slutar inom några minuter med samma resultat.
+    const all = [];
+    for (const p of players) for (const m of p.matches) all.push({ ...m, pid: p.id, ms: Date.parse(m.t) });
+    all.sort((a, b) => a.ms - b.ms);
+    const team = [];
+    const teamOf = new Map(); // "pid|t" -> lagmatch
+    const flush = (cluster) => {
+      if (cluster.length < 2) return;
+      const known = new Set(cluster.map((e) => e.result).filter(Boolean));
+      const groups = known.size <= 1 ? [[cluster, [...known][0] ?? null]] : [...known].map((r) => [cluster.filter((e) => e.result === r), r]);
+      for (const [entries, result] of groups) {
+        const uniq = [];
+        const pids = new Set();
+        for (const e of entries) if (!pids.has(e.pid)) { pids.add(e.pid); uniq.push(e); }
+        if (uniq.length < 2) continue;
+        const tm = { ms: uniq[0].ms, result, entries: uniq };
+        team.push(tm);
+        for (const e of uniq) teamOf.set(e.pid + '|' + e.t, tm);
+      }
+    };
+    let cluster = [];
+    for (const e of all) {
+      if (cluster.length && e.ms - cluster[0].ms > TEAM_WINDOW) { flush(cluster); cluster = []; }
+      cluster.push(e);
+    }
+    flush(cluster);
+    team.sort((a, b) => b.ms - a.ms);
+
+    // Övriga lägen: pass från samma hämtning med exakt samma resultat.
+    const others = [];
+    for (const p of players) for (const o of p.other) others.push({ ...o, pid: p.id, ms: Date.parse(o.to) });
+    others.sort((a, b) => a.ms - b.ms);
+    const sessions = [];
+    const used = new Set();
+    for (let i = 0; i < others.length; i++) {
+      if (used.has(i)) continue;
+      const a = others[i];
+      const grp = [a];
+      for (let j = i + 1; j < others.length && others[j].ms - a.ms <= OTHER_WINDOW; j++) {
+        const b = others[j];
+        if (!used.has(j) && b.board === a.board && b.w === a.w && b.l === a.l && b.a === a.a && !grp.some((g) => g.pid === b.pid)) { grp.push(b); used.add(j); }
+      }
+      if (grp.length >= 2) sessions.push({ ms: a.ms, from: a.from, board: a.board, w: a.w, l: a.l, a: a.a, entries: grp });
+    }
+    sessions.sort((x, y) => y.ms - x.ms);
+    return { players, byId, team, teamOf, sessions };
   }
 
-  function lock() {
-    password = null; state = null; store.del('r6ft-pw'); clearInterval(refreshTimer);
-    $('app').classList.add('hidden'); $('lock').classList.remove('hidden');
-    $('pw').value = ''; $('remember').checked = false; $('pw').focus();
-  }
-
-  function buildFilters() {
-    const sessions = state?.sessions || [];
-    const seasons = [...new Set(sessions.map((s) => s.seasonId))].sort((a, b) => b - a);
-    const modes = [...new Set(sessions.map((s) => s.board))].sort();
-    const sSel = $('seasonSel'), mSel = $('modeSel');
-    const prevS = sSel.value, prevM = mSel.value;
-    sSel.innerHTML = '<option value="all">Alla säsonger</option>' + seasons.map((id) => `<option value="${id}">Säsong ${seasonName(id)}</option>`).join('');
-    mSel.innerHTML = '<option value="all">Alla lägen</option>' + modes.map((m) => `<option value="${esc(m)}">${esc(modeName(m))}</option>`).join('');
-    if ([...sSel.options].some((o) => o.value === prevS)) sSel.value = prevS;
-    if ([...mSel.options].some((o) => o.value === prevM)) mSel.value = prevM;
-  }
-
+  /* ---------- Rendering ---------- */
   function render() {
-    const updated = state?.updatedAt ? dateFmt.format(new Date(state.updatedAt)) : '–';
-    $('updated').textContent = 'Senast uppdaterad ' + updated;
-
-    const pend = state?.pending;
-    $('pending').classList.toggle('hidden', !pend);
-    if (pend) $('pendingText').textContent = 'Någon har spelat sedan förra koll. Trackern väntar en körning till för att se vilka som spelade ihop innan matchen räknas.';
-
-    const players = state?.players || [];
-    const sv = $('seasonSel').value, mv = $('modeSel').value;
-    const sessions = (state?.sessions || []).filter((s) => (sv === 'all' || String(s.seasonId) === sv) && (mv === 'all' || s.board === mv));
-
-    const view = decodeURIComponent(location.hash.slice(1));
-    const slugs = slugMap(players);
-    const current = players.find((p) => 'spelare-' + slugs[p.id] === view) || null;
+    view = derive(state?.v === 2 ? state : { players: {} });
+    renderStatus();
+    const hash = decodeURIComponent(location.hash.slice(1));
+    const current = hash.startsWith('spelare-') ? view.players.find((p) => 'spelare-' + p.slug === hash) : null;
     $('tabs').innerHTML = `<a href="#lag"${current ? '' : ' aria-current="page"'}>Laget</a>` +
-      players.map((p) => `<a href="#spelare-${slugs[p.id]}"${current && current.id === p.id ? ' aria-current="page"' : ''}><span class="avatar">${esc(p.nick.charAt(0).toUpperCase())}</span>${esc(p.nick)}</a>`).join('');
-    if (rpObserver) { rpObserver.disconnect(); rpObserver = null; }
-    if (current) { renderPlayer(current, players, sessions); return; }
-
-    if (!players.length || !sessions.length) {
-      $('content').innerHTML = `<div class="panel empty"><strong>Inga gemensamma matcher än</strong>
-        ${players.length ? `Trackern följer ${players.map((p) => esc(p.nick)).join(', ')}. Så fort minst två av er spelar en match tillsammans dyker den upp här.` : 'Trackern har inte körts ännu.'}</div>`;
+      view.players.map((p) => `<a href="#spelare-${p.slug}"${current === p ? ' aria-current="page"' : ''}><span class="avatar">${initial(p.nick)}</span>${esc(p.nick)}</a>`).join('');
+    if (state?.v !== 2 || !view.players.length) {
+      $('content').innerHTML = `<div class="panel empty"><strong>Väntar på första hämtningen</strong>Trycker du på Uppdatera hämtas matchhistoriken från Arenyze direkt.</div>`;
       return;
     }
+    $('content').innerHTML = current ? playerView(current) : teamView();
+    document.title = current ? `${current.nick} · R6 Friendtracker` : 'R6 Friendtracker';
+  }
 
-    const T = { matches: 0, wins: 0, losses: 0, abandons: 0 };
-    const P = Object.fromEntries(players.map((p) => [p.id, { kills: 0, deaths: 0, matches: 0, wins: 0 }]));
-    for (const s of sessions) {
-      T.matches += s.matches; T.wins += s.wins; T.losses += s.losses; T.abandons += s.abandons;
-      for (const [id, v] of Object.entries(s.players)) if (P[id]) { P[id].kills += v.kills; P[id].deaths += v.deaths; P[id].matches += s.matches; P[id].wins += s.wins; }
+  function renderStatus() {
+    if (!state?.lastFetch) { $('updated').textContent = 'Inte hämtat än'; return; }
+    const last = new Date(state.lastFetch);
+    const next = new Date(last.getTime() + (state.interval || 40) * 60000);
+    const ago = Math.round((Date.now() - last) / 60000);
+    const when = ago < 1 ? 'nyss' : ago < 60 ? `för ${ago} min sedan` : dateFmt.format(last);
+    $('updated').textContent = `Hämtat ${when}` + (next > Date.now() ? ` · nästa ca ${timeFmt.format(next)}` : '');
+  }
+
+  const nickOf = (pid) => view.byId[pid]?.nick ?? '?';
+  const badge = (r) => `<span class="badge ${r || 'A'}">${r === 'W' ? 'V' : r === 'L' ? 'F' : '?'}</span>`;
+  const more = (key, total) => (total > (limits[key] ?? 0) ? `<button class="ghost more" data-more="${key}" type="button">Visa fler (${total - limits[key]} kvar)</button>` : '');
+  const lim = (key, def) => (limits[key] ??= def);
+
+  function teamView() {
+    const t = view.team;
+    const known = t.filter((m) => m.result);
+    const wins = known.filter((m) => m.result === 'W').length;
+    const losses = known.length - wins;
+    const pct = known.length ? Math.round((wins / known.length) * 100) : 0;
+    let streak = 0; const sr = known[0]?.result;
+    for (const m of known) { if (m.result === sr) streak++; else break; }
+    let best = 0, run = 0;
+    for (const m of [...known].reverse()) { run = m.result === 'W' ? run + 1 : 0; best = Math.max(best, run); }
+    const today = t.filter((m) => new Date(m.ms).toDateString() === new Date().toDateString());
+
+    // Per spelare i lagmatcher.
+    const rows = view.players.map((p) => {
+      const es = t.flatMap((m) => m.entries.filter((e) => e.pid === p.id).map((e) => ({ ...e, team: m })));
+      const w = es.filter((e) => e.team.result === 'W').length;
+      const l = es.filter((e) => e.team.result === 'L').length;
+      const rp = es.reduce((s, e) => s + (e.delta ?? 0), 0);
+      const kd = es.filter((e) => e.k != null);
+      const k = kd.reduce((s, e) => s + e.k, 0), d = kd.reduce((s, e) => s + e.d, 0);
+      return { p, n: es.length, w, l, rp, k: kd.length ? k : null, d: kd.length ? d : null, kn: kd.length };
+    }).sort((a, b) => b.n - a.n || b.rp - a.rp);
+
+    // Rekord.
+    let topRp = null, topKd = null;
+    for (const m of t) for (const e of m.entries) {
+      if (e.delta != null && (!topRp || e.delta > topRp.e.delta)) topRp = { e, m };
+      if (e.k != null && e.d != null && (!topKd || e.k - e.d > topKd.e.k - topKd.e.d)) topKd = { e, m };
     }
-    const teamK = Object.values(P).reduce((a, p) => a + p.kills, 0);
-    const teamD = Object.values(P).reduce((a, p) => a + p.deaths, 0);
-    const winPct = T.matches ? (T.wins / T.matches) * 100 : 0;
+    const bestDuo = (() => {
+      const pairs = new Map();
+      for (const m of known) {
+        const ids = m.entries.map((e) => e.pid).sort();
+        for (let i = 0; i < ids.length; i++) for (let j = i + 1; j < ids.length; j++) {
+          const k = ids[i] + '+' + ids[j]; const v = pairs.get(k) ?? { n: 0, w: 0 };
+          v.n++; if (m.result === 'W') v.w++; pairs.set(k, v);
+        }
+      }
+      let b = null;
+      for (const [k, v] of pairs) if (v.n >= 3 && (!b || v.w / v.n > b.v.w / b.v.n || (v.w / v.n === b.v.w / b.v.n && v.n > b.v.n))) b = { k, v };
+      return b;
+    })();
 
-    const ranked = players.map((p) => ({ ...p, ...P[p.id], kd: kd(P[p.id].kills, P[p.id].deaths) })).sort((a, b) => (b.matches > 0) - (a.matches > 0) || b.kd - a.kd);
-    const maxKd = Math.max(...ranked.map((r) => r.kd), 1);
-
-    // Formkurva: senaste 15 matcherna, äldst till vänster.
-    const form = [];
-    for (const s of sessions) {
-      for (let i = 0; i < s.wins; i++) form.push('W');
-      for (let i = 0; i < s.losses; i++) form.push('L');
-      for (let i = 0; i < s.abandons; i++) form.push('A');
-      if (form.length >= 15) break;
-    }
-    const formHtml = form.slice(0, 15).reverse().map((r) => `<b class="${r}">${r === 'W' ? 'V' : r === 'L' ? 'F' : 'A'}</b>`).join('');
-
-    const nick = Object.fromEntries(players.map((p) => [p.id, p.nick]));
-
-    // Rekord, bara från enskilda matcher.
-    const singles = sessions.filter((s) => s.matches === 1);
-    let best = null, worst = null;
-    for (const s of singles) for (const [id, v] of Object.entries(s.players)) {
-      if (!best || v.kills > best.v) best = { id, v: v.kills, at: s.at };
-      if (!worst || v.deaths > worst.v) worst = { id, v: v.deaths, at: s.at };
-    }
-    let streak = 0, bestStreak = 0, cur = 0;
-    for (const s of [...sessions].reverse()) {
-      if (s.wins && !s.losses && !s.abandons) { cur += s.wins; bestStreak = Math.max(bestStreak, cur); } else cur = s.losses || s.abandons ? 0 : cur;
-    }
-    for (const s of sessions) { if (s.wins && !s.losses && !s.abandons) streak += s.wins; else break; }
-    const shortDate = (iso) => new Intl.DateTimeFormat('sv-SE', { day: 'numeric', month: 'short' }).format(new Date(iso));
-    const recHtml = `<div class="records">
-      <div class="rec"><div class="label">Flest kills i en match</div><div class="big">${best ? best.v : '–'}</div><div class="who2">${best ? esc(nick[best.id] || '') : ''}</div><div class="sub">${best ? shortDate(best.at) : ''}</div></div>
-      <div class="rec"><div class="label">Längsta vinstsvit</div><div class="big">${bestStreak}</div><div class="who2">${bestStreak === 1 ? 'vinst' : 'vinster'} i rad</div><div class="sub">Just nu: ${streak}</div></div>
-      <div class="rec"><div class="label">Kanonmat</div><div class="big">${worst ? worst.v : '–'}</div><div class="who2">${worst ? esc(nick[worst.id] || '') : ''}</div><div class="sub">${worst ? 'deaths i en match · ' + shortDate(worst.at) : ''}</div></div>
-    </div>`;
-
-    $('content').innerHTML = `
+    const listN = lim('team', 15);
+    return `
       <div class="tiles">
-        <div class="tile hero"><div class="label">Vinstprocent</div><div class="value">${fmt(winPct, 1)}%</div>
-          <div class="bar"><i style="width:${winPct.toFixed(1)}%"></i></div></div>
-        <div class="tile"><div class="label">Matcher ihop</div><div class="value">${T.matches}</div></div>
-        <div class="tile"><div class="label">Vinster</div><div class="value" style="color:var(--win)">${T.wins}</div></div>
-        <div class="tile"><div class="label">Förluster</div><div class="value" style="color:var(--loss)">${T.losses}</div>${T.abandons ? `<div class="sub">${T.abandons} avbrutna</div>` : ''}</div>
-        <div class="tile"><div class="label">Lagets K/D</div><div class="value">${fmt(kd(teamK, teamD))}</div><div class="sub">${teamK} kills · ${teamD} deaths</div></div>
+        <div class="tile hero"><div class="label">Vinstprocent</div><div class="value">${known.length ? pct + '%' : '–'}</div><div class="bar"><i style="width:${pct}%"></i></div><div class="sub">${wins} V · ${losses} F</div></div>
+        <div class="tile"><div class="label">Lagmatcher</div><div class="value">${t.length}</div><div class="sub">rankade, minst 2 av er</div></div>
+        <div class="tile"><div class="label">I dag</div><div class="value">${today.length}</div><div class="sub">${today.filter((m) => m.result === 'W').length} V · ${today.filter((m) => m.result === 'L').length} F</div></div>
+        <div class="tile"><div class="label">Svit</div><div class="value">${streak ? streak + (sr === 'W' ? 'V' : 'F') : '–'}</div><div class="sub">längsta vinstsvit ${best}</div></div>
+        <div class="tile"><div class="label">Övriga lägen</div><div class="value">${view.sessions.length}</div><div class="sub">pass ihop (ungefärligt)</div></div>
       </div>
-
       <div class="grid2">
         <section>
-          <h2>Spelare</h2>
-          <div class="panel">
-            <table>
-              <thead><tr><th>Spelare</th><th>Matcher</th><th>Kills</th><th>Deaths</th><th class="hide-sm">Kills/match</th><th>K/D</th></tr></thead>
-              <tbody>
-                ${ranked.map((r, i) => `
-                  <tr>
-                    <td><div class="who"><span class="rank">${i + 1}</span><span class="avatar">${esc(r.nick.charAt(0).toUpperCase())}</span>
-                      <div><div class="name">${esc(r.nick)}${i === 0 && r.matches > 0 ? '<span class="mvp">MVP</span>' : ''}</div>${r.nick !== r.ubisoft ? `<div class="handle">${esc(r.ubisoft)}</div>` : ''}</div></div></td>
-                    <td class="num">${r.matches}</td>
-                    <td class="num">${r.kills}</td>
-                    <td class="num">${r.deaths}</td>
-                    <td class="num hide-sm">${fmt(r.matches ? r.kills / r.matches : 0)}</td>
-                    <td class="num ${r.kd >= 1 ? 'kd-good' : 'kd-bad'}">${fmt(r.kd)}<span class="kdbar hide-sm"><i style="width:${(r.kd / maxKd * 100).toFixed(0)}%"></i></span></td>
-                  </tr>`).join('')}
-              </tbody>
-            </table>
+          <h2>Spelarna i lagmatcher</h2>
+          <div class="panel scroll"><table>
+            <thead><tr><th>Spelare</th><th>Matcher</th><th>V–F</th><th class="hide-sm">Vinst</th><th>RP</th><th>K/D</th></tr></thead>
+            <tbody>${rows.map((r) => `<tr>
+              <td><a href="#spelare-${r.p.slug}" class="who" style="color:inherit;text-decoration:none"><span class="avatar">${initial(r.p.nick)}</span><span><span class="name">${esc(r.p.nick)}</span><div class="handle">${esc(r.p.current.rank ?? '')}${r.p.current.rp != null ? ' · ' + r.p.current.rp + ' RP' : ''}</div></span></a></td>
+              <td class="num">${r.n}</td>
+              <td class="num">${r.w}–${r.l}</td>
+              <td class="num hide-sm">${r.w + r.l ? Math.round((r.w / (r.w + r.l)) * 100) + '%' : '–'}</td>
+              <td class="num ${r.rp > 0 ? 'pos' : r.rp < 0 ? 'neg' : 'dim'}">${r.n ? signed(r.rp) : '–'}</td>
+              <td class="num ${kdCls(r.k, r.d)}" title="${r.kn} av ${r.n} matcher har K/D">${kdTxt(r.k, r.d)}</td>
+            </tr>`).join('')}</tbody>
+          </table></div>
+          <div class="records">
+            <div class="rec"><div class="label">Största RP-lyft</div>${topRp ? `<div class="big pos">${signed(topRp.e.delta)}</div><div class="who2">${esc(nickOf(topRp.e.pid))}</div><div class="sub">${dayFmt.format(topRp.m.ms)}</div>` : '<div class="big dim">–</div>'}</div>
+            <div class="rec"><div class="label">Bästa +/−</div>${topKd ? `<div class="big pos">${signed(topKd.e.k - topKd.e.d)}</div><div class="who2">${esc(nickOf(topKd.e.pid))}</div><div class="sub">${topKd.e.k}/${topKd.e.d} · ${dayFmt.format(topKd.m.ms)}</div>` : '<div class="big dim">–</div>'}</div>
+            <div class="rec"><div class="label">Bästa duo</div>${bestDuo ? `<div class="big">${Math.round((bestDuo.v.w / bestDuo.v.n) * 100)}%</div><div class="who2">${bestDuo.k.split('+').map((id) => esc(nickOf(id))).join(' + ')}</div><div class="sub">${bestDuo.v.w} av ${bestDuo.v.n} matcher</div>` : '<div class="big dim">–</div><div class="sub">minst 3 matcher ihop</div>'}</div>
           </div>
-          ${recHtml}
         </section>
-
         <section>
           <h2>Form</h2>
           <div class="panel">
-            <div class="form" title="Senaste 15 matcherna, nyast till höger">${formHtml}</div>
-            <ul class="sessions">
-              ${sessions.slice(0, 6).map((s) => {
-                const r = resultOf(s);
-                return `<li>
-                  <b class="res badge ${r}">${badgeLabel(s, r)}</b>
-                  <div class="when">${esc(dateFmt.format(new Date(s.at)))}</div>
-                  <div class="score">${s.wins}–${s.losses}</div>
-                  <div class="mode">${esc(modeName(s.board))} · ${Object.keys(s.players).length} spelare${s.matches > 1 ? ` · ${s.matches} matcher` : ''}</div>
-                </li>`;
-              }).join('')}
-            </ul>
-            <a class="seeall" href="#historik">Hela matchhistoriken ↓</a>
+            <div class="form">${known.slice(0, 15).reverse().map((m) => `<b class="${m.result}" title="${dateFmt.format(m.ms)}">${m.result === 'W' ? 'V' : 'F'}</b>`).join('') || '<span class="dim" style="grid-column:1/-1;font-size:13px">Inga lagmatcher än.</span>'}</div>
+            <ul class="sessions">${view.sessions.slice(0, 6).map(sessionLi).join('') || '<li><span></span><span class="mode">Inga pass ihop i övriga lägen än.</span></li>'}</ul>
           </div>
         </section>
       </div>
-
       <section id="historik">
-        <h2>Matchhistorik</h2>
-        <div id="matchList">${sessions.slice(0, histLimit).map((s, i) => matchCard(s, openMatches ? openMatches.has(s.at + '|' + s.board) : i === 0, nick)).join('')}</div>
-        ${sessions.length > histLimit ? `<button class="ghost more" id="moreBtn" type="button">Visa fler (${sessions.length - histLimit} kvar)</button>` : ''}
+        <h2>Lagets matchhistorik</h2>
+        ${t.slice(0, listN).map(teamMatch).join('') || '<div class="panel empty"><strong>Inga lagmatcher än</strong>När två eller fler av er spelar en rankad match ihop dyker den upp här.</div>'}
+        ${more('team', t.length)}
       </section>`;
-    const more = $('moreBtn');
-    if (more) more.addEventListener('click', () => { histLimit += 10; render(); });
   }
 
-  function slugMap(players) {
-    const used = new Set(), out = {};
-    players.forEach((p, i) => {
-      let base = p.nick.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'spelare' + (i + 1);
-      let slug = base, n = 2;
-      while (used.has(slug)) slug = base + '-' + n++;
-      used.add(slug); out[p.id] = slug;
-    });
-    return out;
-  }
-
-  function renderPlayer(p, players, sessions) {
-    // Spelarens matcher, äldst först för graferna.
-    const mine = sessions.filter((s) => s.players[p.id]).map((s) => ({ s, v: s.players[p.id], r: resultOf(s) }));
-    if (!mine.length) {
-      $('content').innerHTML = `<div class="panel empty"><strong>Inga matcher än</strong>Inga gemensamma matcher för ${esc(p.nick)} med de här filtren.</div>`;
-      return;
-    }
-    const k = mine.reduce((a, x) => a + x.v.kills, 0), d = mine.reduce((a, x) => a + x.v.deaths, 0);
-    const matches = mine.reduce((a, x) => a + x.s.matches, 0);
-    const wins = mine.reduce((a, x) => a + x.s.wins, 0);
-    const myKd = kd(k, d);
-
-    // Plats i laget på K/D med samma filter.
-    const kds = players.map((q) => {
-      let qk = 0, qd = 0;
-      for (const s of sessions) if (s.players[q.id]) { qk += s.players[q.id].kills; qd += s.players[q.id].deaths; }
-      return { id: q.id, kd: kd(qk, qd) };
-    }).sort((a, b) => b.kd - a.kd);
-    const place = kds.findIndex((x) => x.id === p.id) + 1;
-
-    const chron = [...mine].reverse();
-    const rpPts = chron.filter((x) => x.v.rp != null).map((x) => ({ at: x.s.at, rp: x.v.rp, ch: x.v.rpChange, r: x.r }));
-    const rpNow = rpPts.length ? rpPts[rpPts.length - 1].rp : null;
-    const rpSum = rpPts.reduce((a, x) => a + (x.ch || 0), 0);
-    const best = mine.reduce((a, x) => (!a || x.v.kills > a.v.kills ? x : a), null);
-    const shortDate = (iso) => new Intl.DateTimeFormat('sv-SE', { day: 'numeric', month: 'short' }).format(new Date(iso));
-
-    const singleKd = chron.filter((x) => x.s.matches === 1).slice(-40);
-    const KDMAX = 3;
-
-    $('content').innerHTML = `
-      <div class="phead">
-        <span class="avatar">${esc(p.nick.charAt(0).toUpperCase())}</span>
-        <div><h2 class="pname">${esc(p.nick)}</h2><div class="handle">${esc(p.ubisoft)} · #${place} i laget på K/D</div></div>
-      </div>
-
-      <div class="tiles">
-        <div class="tile hero"><div class="label">K/D</div><div class="value ${myKd >= 1 ? 'kd-good' : 'kd-bad'}">${fmt(myKd)}</div><div class="sub">${k} kills · ${d} deaths</div></div>
-        <div class="tile"><div class="label">Kills per match</div><div class="value">${fmt(matches ? k / matches : 0, 1)}</div></div>
-        <div class="tile"><div class="label">Matcher</div><div class="value">${matches}</div><div class="sub">${wins} vinster · ${fmt(matches ? wins / matches * 100 : 0, 0)}%</div></div>
-        <div class="tile"><div class="label">RP nu</div><div class="value">${rpNow != null ? grp(rpNow) : '–'}</div>${rpPts.length ? `<div class="sub"><span class="${rpSum >= 0 ? 'pos' : 'neg'}">${signed(rpSum)}</span> i matcher med laget</div>` : '<div class="sub">Bara ranked ger RP</div>'}</div>
-        <div class="tile"><div class="label">Bästa match</div><div class="value">${best.v.kills}</div><div class="sub">kills · ${shortDate(best.s.at)}</div></div>
-      </div>
-
-      <section class="psec">
-        <h2>RP över tid</h2>
-        <div class="panel">
-          ${rpPts.length >= 1 ? `<div class="chartwrap"><div class="fig" id="rpFig"><svg id="rpSvg" role="img" aria-label="RP för ${esc(p.nick)} över tid, från ${grp(rpPts[0].rp)} till ${grp(rpNow)}"></svg></div></div>
-            <div class="legend"><span><i style="background:var(--win)"></i>Vinst</span><span><i style="background:var(--loss)"></i>Förlust</span><span>Varje punkt är en match med laget</span></div>`
-            : '<div class="empty">Ingen RP-data ännu. RP finns bara för ranked-matcher.</div>'}
-        </div>
-      </section>
-
-      <section class="psec">
-        <h2>K/D per match</h2>
-        <div class="panel">
-          ${singleKd.length ? `<div class="kdbars">
-              <div class="one" style="bottom:${(1 / KDMAX * 134).toFixed(0)}px"><span>K/D 1</span></div>
-              ${singleKd.map((x) => { const v = kd(x.v.kills, x.v.deaths); return `<div class="b" title="${esc(shortDate(x.s.at))}: ${x.v.kills}/${x.v.deaths} (K/D ${fmt(v)})" style="height:${Math.max(3, Math.min(v, KDMAX) / KDMAX * 134).toFixed(0)}px;background:${v >= 1 ? 'var(--win)' : 'var(--loss)'}"></div>`; }).join('')}
-            </div>
-            <div class="kdaxis"><span>${shortDate(singleKd[0].s.at)}</span><span>Senaste ${singleKd.length} matcherna</span><span>${shortDate(singleKd[singleKd.length - 1].s.at)}</span></div>`
-            : '<div class="empty">Inga enskilda matcher att visa.</div>'}
-        </div>
-      </section>
-
-      <section class="psec">
-        <h2>${esc(p.nick)}s matcher</h2>
-        <div class="panel scroll">
-          <table>
-            <thead><tr><th>Match</th><th>Kills</th><th>Deaths</th><th>K/D</th><th class="hide-sm">+/−</th><th>RP</th></tr></thead>
-            <tbody>${mine.slice(0, histLimit).map((x) => `<tr>
-              <td><div class="who"><span class="badge ${x.r}" style="width:30px;height:30px;font-size:12px">${badgeLabel(x.s, x.r)}</span><div><div class="when">${esc(shortDT.format(new Date(x.s.at)))}</div><div class="mode">${esc(modeName(x.s.board))}</div></div></div></td>
-              <td class="num">${x.v.kills}</td>
-              <td class="num">${x.v.deaths}</td>
-              <td class="num ${kd(x.v.kills, x.v.deaths) >= 1 ? 'kd-good' : 'kd-bad'}">${fmt(kd(x.v.kills, x.v.deaths))}</td>
-              <td class="num hide-sm ${x.v.kills - x.v.deaths > 0 ? 'pos' : x.v.kills - x.v.deaths < 0 ? 'neg' : 'dim'}">${signed(x.v.kills - x.v.deaths)}</td>
-              <td class="num">${x.v.rpChange != null ? `<span class="${x.v.rpChange >= 0 ? 'pos' : 'neg'}">${signed(x.v.rpChange)}</span>` : '<span class="dim">–</span>'}</td>
-            </tr>`).join('')}</tbody>
-          </table>
-        </div>
-        ${mine.length > histLimit ? `<button class="ghost more" id="moreBtn" type="button">Visa fler (${mine.length - histLimit} kvar)</button>` : ''}
-      </section>`;
-
-    const more = $('moreBtn');
-    if (more) more.addEventListener('click', () => { histLimit += 10; render(); });
-    const svg = $('rpSvg');
-    if (svg) {
-      const draw = () => drawRp(svg, rpPts);
-      rpObserver = new ResizeObserver(draw);
-      rpObserver.observe(svg);
-    }
-  }
-
-  function drawRp(svg, pts) {
-    const W = svg.clientWidth, H = svg.clientHeight;
-    if (!W || !H) return;
-    const narrow = W < 520;
-    const padL = narrow ? 8 : 52, padR = narrow ? 8 : 64, padT = 16, padB = 26;
-    const vals = pts.map((p) => p.rp);
-    let lo = Math.min(...vals), hi = Math.max(...vals);
-    if (hi - lo < 50) { lo -= 25; hi += 25; }
-    const span = hi - lo; lo -= span * 0.08; hi += span * 0.08;
-    const x = (i) => pts.length === 1 ? (padL + W - padR) / 2 : padL + (i / (pts.length - 1)) * (W - padL - padR);
-    const y = (v) => padT + (1 - (v - lo) / (hi - lo)) * (H - padT - padB);
-    const ticks = [0, 0.5, 1].map((t) => Math.round(lo + (hi - lo) * t));
-    const line = pts.map((p, i) => `${i ? 'L' : 'M'}${x(i).toFixed(1)},${y(p.rp).toFixed(1)}`).join('');
-    const area = `${line}L${x(pts.length - 1).toFixed(1)},${H - padB}L${x(0).toFixed(1)},${H - padB}Z`;
-    const last = pts[pts.length - 1];
-    const fmtD = (iso) => new Intl.DateTimeFormat('sv-SE', { day: 'numeric', month: 'short' }).format(new Date(iso));
-    const r = pts.length > 60 ? 2 : 3.5;
-    svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
-    svg.innerHTML = `
-      <defs><linearGradient id="rpg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ff7a1a" stop-opacity=".28"/><stop offset="1" stop-color="#ff7a1a" stop-opacity="0"/></linearGradient></defs>
-      ${ticks.map((t) => `<line x1="${padL}" x2="${W - padR}" y1="${y(t)}" y2="${y(t)}" stroke="#232c38"/>` + (narrow ? '' : `<text x="${padL - 8}" y="${y(t) + 4}" text-anchor="end" fill="#8793a3" font-size="11" font-family="JetBrains Mono, monospace">${grp(t)}</text>`)).join('')}
-      <path d="${area}" fill="url(#rpg)"/>
-      <path d="${line}" fill="none" stroke="#ff7a1a" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round"/>
-      ${pts.map((p, i) => `<circle cx="${x(i)}" cy="${y(p.rp)}" r="${r}" fill="${p.r === 'W' ? '#3ccf8e' : p.r === 'L' ? '#ff5a5f' : '#8793a3'}" stroke="#131820" stroke-width="1.5"><title>${fmtD(p.at)}: ${grp(p.rp)} RP${p.ch != null ? ` (${signed(p.ch)})` : ''}</title></circle>`).join('')}
-      ${narrow ? '' : `<text x="${x(pts.length - 1) + 10}" y="${y(last.rp) + 4}" fill="#e7ebf0" font-size="12" font-family="JetBrains Mono, monospace">${grp(last.rp)}</text>`}
-      <text x="${padL}" y="${H - 6}" fill="#8793a3" font-size="11">${fmtD(pts[0].at)}</text>
-      <text x="${W - padR}" y="${H - 6}" fill="#8793a3" font-size="11" text-anchor="end">${fmtD(last.at)}</text>`;
-  }
-
-  function resultOf(s) {
-    if (s.matches > 1 && s.wins && s.losses) return 'M';
-    if (s.wins && !s.losses && !s.abandons) return 'W';
-    if (s.losses && !s.wins) return 'L';
-    if (s.abandons && !s.wins && !s.losses) return 'A';
-    return 'M';
-  }
-  function badgeLabel(s, r) {
-    if (r === 'M') return `${s.wins}–${s.losses}`;
-    const l = r === 'W' ? 'V' : r === 'L' ? 'F' : 'A';
-    return s.matches > 1 ? `${l}×${s.matches}` : l;
-  }
-  const signed = (n) => (n > 0 ? '+' + n : n < 0 ? '−' + Math.abs(n) : '±0');
-  const grp = (n) => String(n).replace(/\B(?=(\d{3})+(?!\d))/g, '\u2009');
-
-  function matchCard(s, open, nick) {
-    const r = resultOf(s);
-    const rows = Object.entries(s.players).map(([id, v]) => ({ id, ...v, name: nick[id] || id }))
-      .sort((a, b) => b.kills - a.kills || a.deaths - b.deaths);
-    const tk = rows.reduce((a, x) => a + x.kills, 0), td = rows.reduce((a, x) => a + x.deaths, 0);
-    const hasRp = rows.some((x) => x.rp != null);
-    const rpVals = rows.filter((x) => x.rpChange != null).map((x) => x.rpChange);
-    const avgRp = rpVals.length ? Math.round(rpVals.reduce((a, b) => a + b, 0) / rpVals.length) : null;
-    const title = r === 'W' ? 'Vinst' : r === 'L' ? 'Förlust' : r === 'A' ? 'Avbruten' : `${s.wins} vinster, ${s.losses} förluster`;
-    return `<details class="match" data-k="${esc(s.at + '|' + s.board)}"${open ? ' open' : ''}>
-      <summary>
-        <span class="badge ${r}">${badgeLabel(s, r)}</span>
-        <div><div class="mt">${title}</div><div class="ms">${esc(modeName(s.board))} · ${rows.length} av ${Object.keys(nick).length} · ${esc(dateFmt.format(new Date(s.at)))}</div></div>
-        <div class="mstat hide-sm"><b>${tk}/${td}</b>lagets K/D</div>
-        <div class="mstat">${avgRp != null ? `<b class="${avgRp >= 0 ? 'pos' : 'neg'}">${signed(avgRp)}</b>RP snitt` : `<b>${fmt(kd(tk, td))}</b>K/D`}</div>
-        <svg class="chev" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 6l6 6-6 6"/></svg>
+  function teamMatch(m) {
+    const rp = m.entries.reduce((s, e) => s + (e.delta ?? 0), 0);
+    const ks = m.entries.filter((e) => e.k != null);
+    return `<details class="match">
+      <summary>${badge(m.result)}
+        <div><div class="mt">${dateFmt.format(m.ms)}</div><div class="ms">Ranked · ${m.entries.length} spelare · ${m.entries.map((e) => esc(nickOf(e.pid))).join(', ')}</div></div>
+        <div class="mstat hide-sm"><b>${ks.length ? ks.reduce((s, e) => s + e.k, 0) + '/' + ks.reduce((s, e) => s + e.d, 0) : '–'}</b>K/D lag</div>
+        <div class="mstat"><b class="${rp > 0 ? 'pos' : rp < 0 ? 'neg' : ''}">${signed(rp)}</b>RP totalt</div>
+        <svg class="chev" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 6l6 6-6 6"/></svg>
       </summary>
-      <div class="mbody">
-        <table>
-          <thead><tr><th>Spelare</th><th>Kills</th><th>Deaths</th><th>K/D</th><th class="hide-sm">+/−</th>${hasRp ? '<th>RP</th>' : ''}</tr></thead>
-          <tbody>${rows.map((x, i) => `<tr>
-            <td><span class="name">${esc(x.name)}</span>${i === 0 && x.kills > 0 ? '<span class="star">MVP</span>' : ''}</td>
-            <td class="num">${x.kills}</td>
-            <td class="num">${x.deaths}</td>
-            <td class="num ${kd(x.kills, x.deaths) >= 1 ? 'kd-good' : 'kd-bad'}">${fmt(kd(x.kills, x.deaths))}</td>
-            <td class="num hide-sm ${x.kills - x.deaths > 0 ? 'pos' : x.kills - x.deaths < 0 ? 'neg' : 'dim'}">${signed(x.kills - x.deaths)}</td>
-            ${hasRp ? `<td class="num">${x.rpChange != null ? `<span class="${x.rpChange >= 0 ? 'pos' : 'neg'}">${signed(x.rpChange)}</span> ` : ''}<span class="dim">${x.rp != null ? grp(x.rp) : '–'}</span></td>` : ''}
-          </tr>`).join('')}</tbody>
-        </table>
-        ${s.matches > 1 ? `<div class="note">${s.matches} matcher spelades mellan två avläsningar och visas därför ihop.</div>` : ''}
-      </div>
+      <div class="mbody scroll"><table>
+        <thead><tr><th>Spelare</th><th>RP efter</th><th>±RP</th><th>K</th><th>D</th><th>K/D</th></tr></thead>
+        <tbody>${m.entries.map((e) => `<tr><td>${esc(nickOf(e.pid))}${e.rank ? `<span class="tag">${esc(e.rank)}</span>` : ''}</td><td class="num">${e.rp}</td><td class="num ${e.delta > 0 ? 'pos' : e.delta < 0 ? 'neg' : 'dim'}">${e.delta != null ? signed(e.delta) : '–'}</td><td class="num">${e.k ?? '–'}</td><td class="num">${e.d ?? '–'}</td><td class="num ${kdCls(e.k, e.d)}">${kdTxt(e.k, e.d)}</td></tr>`).join('')}</tbody>
+      </table>
+      ${ks.length < m.entries.length ? '<div class="note">K/D per match finns bara när trackern hann hämta mellan två matcher.</div>' : ''}</div>
     </details>`;
   }
 
-  window.addEventListener('hashchange', () => {
-    if (location.hash === '#historik') return; // ankarlänk på lagsidan, ingen vy
-    histLimit = 10;
-    if (state || password) { render(); window.scrollTo(0, 0); }
+  function sessionLi(s) {
+    const res = s.w && !s.l ? 'W' : s.l && !s.w ? 'L' : 'A';
+    const from = s.from ? timeFmt.format(new Date(s.from)) + '–' : '';
+    return `<li><b class="badge res ${res}">${s.w + s.l + s.a}</b>
+      <div class="when">${dayFmt.format(s.ms)} ${from}${timeFmt.format(s.ms)}</div>
+      <div class="score">${s.w} V · ${s.l} F${s.a ? ` · ${s.a} avbr.` : ''}</div>
+      <div class="lines"><span class="mode">${esc(modeName(s.board))}</span>${s.entries.map((e) => `<span>${esc(nickOf(e.pid))} <b>${e.k}/${e.d}</b></span>`).join('')}</div>
+    </li>`;
+  }
+
+  function rpChart(matches) {
+    const pts = matches.slice(-60);
+    if (pts.length < 2) return '<div class="empty">För få matcher för en graf än.</div>';
+    const W = 800, H = 260, P = { l: 48, r: 12, t: 14, b: 26 };
+    const rps = pts.map((m) => m.rp);
+    let lo = Math.min(...rps), hi = Math.max(...rps);
+    if (hi - lo < 50) { lo -= 25; hi += 25; }
+    const x = (i) => P.l + (i / (pts.length - 1)) * (W - P.l - P.r);
+    const y = (v) => P.t + (1 - (v - lo) / (hi - lo)) * (H - P.t - P.b);
+    const path = pts.map((m, i) => `${i ? 'L' : 'M'}${x(i).toFixed(1)},${y(m.rp).toFixed(1)}`).join('');
+    const ticks = [lo, (lo + hi) / 2, hi].map((v) => Math.round(v));
+    return `<svg class="rp-svg" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="img" aria-label="RP över tid">
+      ${ticks.map((v) => `<line x1="${P.l}" x2="${W - P.r}" y1="${y(v)}" y2="${y(v)}" stroke="#232c38"/><text x="${P.l - 8}" y="${y(v) + 4}" text-anchor="end">${v}</text>`).join('')}
+      <path d="${path}" fill="none" stroke="#ff7a1a" stroke-width="2" vector-effect="non-scaling-stroke"/>
+      ${pts.map((m, i) => `<circle cx="${x(i)}" cy="${y(m.rp)}" r="3" fill="${m.result === 'W' ? '#3ccf8e' : m.result === 'L' ? '#ff5a5f' : '#8793a3'}"><title>${dateFmt.format(Date.parse(m.t))}: ${m.rp} RP${m.delta != null ? ' (' + signed(m.delta) + ')' : ''}</title></circle>`).join('')}
+      <text x="${P.l}" y="${H - 6}">${dayFmt.format(Date.parse(pts[0].t))}</text>
+      <text x="${W - P.r}" y="${H - 6}" text-anchor="end">${dayFmt.format(Date.parse(pts[pts.length - 1].t))}</text>
+    </svg>`;
+  }
+
+  function playerView(p) {
+    const ms = [...p.matches].reverse();
+    const known = ms.filter((m) => m.result);
+    const w = known.filter((m) => m.result === 'W').length;
+    const last20 = known.slice(0, 20);
+    const l20w = last20.filter((m) => m.result === 'W').length;
+    const rb = p.current.boards?.ranked;
+    const withTeam = ms.filter((m) => view.teamOf.has(p.id + '|' + m.t)).length;
+    const key = 'p-' + p.id;
+    const n = lim(key, 25);
+    const others = [...p.other].reverse();
+    const okey = 'o-' + p.id;
+    const on = lim(okey, 10);
+    return `
+      <div class="phead"><span class="avatar">${initial(p.nick)}</span><div><h2 class="pname">${esc(p.nick)}</h2><div class="handle">${esc(p.current.rank ?? 'Ingen rank än')}</div></div></div>
+      <div class="tiles">
+        <div class="tile hero"><div class="label">RP nu</div><div class="value">${p.current.rp ?? '–'}</div><div class="sub">${esc(p.current.rank ?? '')}</div></div>
+        <div class="tile"><div class="label">Ranked säsong</div><div class="value">${rb ? rb.wins + '–' + rb.losses : '–'}</div><div class="sub">vinster–förluster</div></div>
+        <div class="tile"><div class="label">K/D säsong</div><div class="value ${rb ? kdCls(rb.kills, rb.deaths) : ''}">${rb ? kdTxt(rb.kills, rb.deaths) : '–'}</div><div class="sub">ranked</div></div>
+        <div class="tile"><div class="label">Senaste 20</div><div class="value">${last20.length ? Math.round((l20w / last20.length) * 100) + '%' : '–'}</div><div class="sub">${l20w} V · ${last20.length - l20w} F</div></div>
+        <div class="tile"><div class="label">Med laget</div><div class="value">${withTeam}</div><div class="sub">av ${ms.length} sparade matcher</div></div>
+      </div>
+      <section class="psec"><h2>RP över tid</h2><div class="panel chartwrap"><div class="fig">${rpChart(p.matches)}</div></div></section>
+      <section class="psec"><h2>Rankade matcher</h2>
+        <div class="panel scroll"><table>
+          <thead><tr><th>Tid</th><th></th><th>RP</th><th>±RP</th><th>K/D</th><th class="hide-sm">Med</th></tr></thead>
+          <tbody>${ms.slice(0, n).map((m) => {
+            const tm = view.teamOf.get(p.id + '|' + m.t);
+            const mates = tm ? tm.entries.filter((e) => e.pid !== p.id).map((e) => `<b>${esc(nickOf(e.pid))}</b>`).join(', ') : '<span class="dim">solo / andra</span>';
+            return `<tr><td>${dateFmt.format(Date.parse(m.t))}</td><td>${badge(m.result)}</td><td class="num">${m.rp}</td>
+              <td class="num ${m.delta > 0 ? 'pos' : m.delta < 0 ? 'neg' : 'dim'}">${m.delta != null ? signed(m.delta) : '–'}</td>
+              <td class="num ${kdCls(m.k, m.d)}">${m.k != null ? `${m.k}/${m.d}` : '–'}</td>
+              <td class="mates hide-sm">${mates}</td></tr>`;
+          }).join('') || '<tr><td colspan="6" class="dim">Inga rankade matcher än.</td></tr>'}</tbody>
+        </table></div>${more(key, ms.length)}
+      </section>
+      <section class="psec"><h2>Övriga lägen</h2>
+        <div class="panel scroll"><table>
+          <thead><tr><th>Mellan</th><th>Läge</th><th>V–F</th><th>K/D</th></tr></thead>
+          <tbody>${others.slice(0, on).map((o) => `<tr><td>${o.from ? dayFmt.format(Date.parse(o.from)) + ' ' + timeFmt.format(Date.parse(o.from)) + '–' : ''}${timeFmt.format(Date.parse(o.to))}</td><td>${esc(modeName(o.board))}</td><td class="num">${o.w}–${o.l}${o.a ? ` (${o.a} avbr.)` : ''}</td><td class="num ${kdCls(o.k, o.d)}">${o.k}/${o.d}</td></tr>`).join('') || '<tr><td colspan="4" class="dim">Inget sparat än. Unranked och quick match syns som pass mellan två hämtningar.</td></tr>'}</tbody>
+        </table></div>${more(okey, others.length)}
+      </section>`;
+  }
+
+  /* ---------- Uppdatera-knappen ---------- */
+  function notice(text, kind = '') {
+    const n = $('notice');
+    n.className = 'banner' + (kind ? ' ' + kind : '') + (text ? '' : ' hidden');
+    $('noticeText').textContent = text;
+  }
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+  async function refreshNow() {
+    const d = state?.dispatch;
+    if (!d?.token || !d?.repo) {
+      notice('Uppdatera-knappen är inte inställd än: lägg in DISPATCH_TOKEN som GitHub Secret (se README).', 'bad');
+      return;
+    }
+    const btn = $('refreshBtn');
+    busy = true; btn.disabled = true; btn.classList.add('spin');
+    const api = (path, opt = {}) => fetch(`https://api.github.com/repos/${d.repo}${path}`, {
+      ...opt, cache: 'no-store',
+      headers: { Authorization: `Bearer ${d.token}`, Accept: 'application/vnd.github+json', ...(opt.headers || {}) },
+    });
+    try {
+      notice('Startar hämtning…');
+      const before = await api(`/contents/docs/data.enc.json?ref=${encodeURIComponent(d.ref)}`);
+      const sha0 = before.ok ? (await before.json()).sha : null;
+      const t0 = Date.now() - 10000;
+      const r = await api(`/actions/workflows/${d.workflow}/dispatches`, { method: 'POST', body: JSON.stringify({ ref: d.ref, inputs: { force: 'true' } }) });
+      if (r.status !== 204) throw new Error(r.status === 401 || r.status === 403 ? 'GitHub-token saknar behörighet eller har gått ut.' : `GitHub svarade ${r.status}.`);
+      notice('Hämtar från Arenyze… brukar ta 1–2 minuter.');
+      let runDone = null;
+      for (let i = 0; i < 40; i++) {
+        await sleep(6000);
+        const c = await api(`/contents/docs/data.enc.json?ref=${encodeURIComponent(d.ref)}`);
+        if (c.ok) {
+          const meta = await c.json();
+          if (meta.sha !== sha0) {
+            const raw = await api(`/contents/docs/data.enc.json?ref=${encodeURIComponent(d.ref)}`, { headers: { Accept: 'application/vnd.github.raw+json' } });
+            state = await decryptFile(await raw.json(), password);
+            render();
+            notice('Uppdaterat!', 'ok');
+            setTimeout(() => notice(''), 6000);
+            return;
+          }
+        }
+        if (i % 2 === 1) {
+          const runs = await api(`/actions/workflows/${d.workflow}/runs?event=workflow_dispatch&per_page=5`);
+          if (runs.ok) {
+            const run = (await runs.json()).workflow_runs.find((x) => Date.parse(x.created_at) >= t0);
+            if (run?.status === 'completed') {
+              if (runDone && run.conclusion === 'success') { notice('Klart. Inget nytt sedan förra hämtningen.', 'ok'); setTimeout(() => notice(''), 6000); return; }
+              if (run.conclusion !== 'success') throw new Error('Hämtningen misslyckades. Se Actions på GitHub.');
+              runDone = run; // vänta en runda till, filen kan precis ha sparats
+            }
+          }
+        }
+      }
+      throw new Error('Det tog för lång tid. Sidan uppdateras av sig själv när hämtningen är klar.');
+    } catch (e) {
+      notice(e.message || 'Något gick fel.', 'bad');
+    } finally {
+      busy = false; btn.disabled = false; btn.classList.remove('spin');
+    }
+  }
+
+  /* ---------- Händelser ---------- */
+  $('lockForm').addEventListener('submit', (e) => { e.preventDefault(); unlock($('pw').value); });
+  $('lockBtn').addEventListener('click', () => {
+    store.del('r6ft-pw'); password = null; state = null; clearInterval(reloadTimer);
+    $('app').classList.add('hidden'); $('lock').classList.remove('hidden'); $('pw').value = '';
   });
-
-  document.addEventListener('toggle', (e) => {
-    const d = e.target;
-    if (!(d instanceof HTMLDetailsElement) || !d.dataset.k) return;
-    if (!openMatches) openMatches = new Set([...document.querySelectorAll('details.match[open]')].map((x) => x.dataset.k));
-    d.open ? openMatches.add(d.dataset.k) : openMatches.delete(d.dataset.k);
-  }, true);
-
-  $('lockForm').addEventListener('submit', (e) => { e.preventDefault(); const pw = $('pw').value; if (pw) unlock(pw); });
-  $('lockBtn').addEventListener('click', lock);
-  $('seasonSel').addEventListener('change', () => { histLimit = 10; render(); });
-  $('modeSel').addEventListener('change', () => { histLimit = 10; render(); });
+  $('refreshBtn').addEventListener('click', refreshNow);
+  $('content').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-more]');
+    if (!b) return;
+    limits[b.dataset.more] += 25;
+    const open = [...document.querySelectorAll('details.match')].map((x) => x.open);
+    render();
+    document.querySelectorAll('details.match').forEach((x, i) => { x.open = !!open[i]; });
+  });
+  window.addEventListener('hashchange', () => { if (password) { render(); window.scrollTo(0, 0); } });
+  setInterval(() => { if (password) renderStatus(); }, 60000);
 
   const saved = store.get('r6ft-pw');
   if (saved) { $('remember').checked = true; unlock(saved, { silent: true }); }

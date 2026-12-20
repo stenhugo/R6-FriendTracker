@@ -2,8 +2,13 @@ name: Tracker
 
 on:
   schedule:
-    - cron: '*/15 * * * *'   # var 15:e minut (GitHub kan försena några minuter)
-  workflow_dispatch:          # knappen "Run workflow" under Actions
+    - cron: '*/20 * * * *'   # reserv; GitHubs schema är opålitligt, cron-job.org startar workflowet
+  workflow_dispatch:          # cron-job.org, knappen "Run workflow" och Uppdatera-knappen på sidan
+    inputs:
+      force:
+        description: 'Hämta direkt (Uppdatera-knappen)'
+        type: boolean
+        default: false
   push:
     branches: [main]
     paths: ['docs/index.html', 'src/**', '.github/workflows/**']
@@ -32,36 +37,20 @@ jobs:
 
       - run: npm ci
 
-      # Ubisoft-sessionen (krypterad) sparas mellan körningar så att trackern inte loggar in varje gång.
-      - name: Hämta sparad Ubisoft-session
-        uses: actions/cache/restore@v4
-        with:
-          path: .ubi-session.enc.json
-          key: ubi-session-${{ github.run_id }}
-          restore-keys: ubi-session-
-
       - name: Hämta statistik och uppdatera
         id: track
         run: npm run track
         env:
-          UBI_EMAIL: ${{ secrets.UBI_EMAIL }}
-          UBI_PASSWORD: ${{ secrets.UBI_PASSWORD }}
-          UBI_APP_ID: ${{ vars.UBI_APP_ID }}
           R6_API_KEY: ${{ secrets.R6_API_KEY }}
           SITE_PASSWORD: ${{ secrets.SITE_PASSWORD }}
           PLAYERS: ${{ secrets.PLAYERS }}
           BOARDS: ${{ vars.BOARDS }}
-          GRACE_RUNS: ${{ vars.GRACE_RUNS }}
-          MIN_PLAYERS: ${{ vars.MIN_PLAYERS }}
+          DISPATCH_TOKEN: ${{ secrets.DISPATCH_TOKEN }}
+          FORCE: ${{ inputs.force }}
+          INTERVAL_MINUTES: ${{ vars.INTERVAL_MINUTES }}
+          MONTHLY_LIMIT: ${{ vars.MONTHLY_LIMIT }}
           ACTIVE_HOURS: ${{ vars.ACTIVE_HOURS }}
           TIMEZONE: ${{ vars.TIMEZONE }}
-
-      - name: Spara Ubisoft-sessionen
-        if: always() && hashFiles('.ubi-session.enc.json') != ''
-        uses: actions/cache/save@v4
-        with:
-          path: .ubi-session.enc.json
-          key: ubi-session-${{ github.run_id }}
 
       - name: Spara datafilen
         if: steps.track.outputs.changed == 'true'
@@ -70,6 +59,7 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add docs/data.enc.json
           git commit -m "Uppdatera statistik"
+          git pull --rebase -q || true
           git push
 
   deploy:

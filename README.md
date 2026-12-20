@@ -1,50 +1,44 @@
 # R6 Friendtracker
 
-Samlad Rainbow Six Siege-statistik för ett gäng som spelar tillsammans. En match räknas när **minst två på whitelisten** har spelat den tillsammans, oavsett om ni är 2, 3, 4 eller 5. Soloomgångar räknas aldrig in.
+Matchhistorik för ett gäng som spelar Rainbow Six Siege tillsammans. Varje spelare på whitelisten får en egen flik med sina matcher, och fliken **Laget** sammanställer de matcher där minst två av er spelade ihop.
 
 All data krypteras innan den sparas. Repot och hemsidan kan därför vara publika, men bara den som har lösenordet kan se statistiken.
 
 ## Hemsidan
-- **Laget:** vinstprocent, spelartabell med K/D, rekord, form och full matchhistorik. Varje match går att fälla ut och visar kills, deaths, K/D, +/− och RP-förändring för alla.
-- **En flik per spelare:** K/D, kills per match, RP nu, en graf över RP över tid, K/D per match och spelarens egna matcher. Varje flik har en egen länk, t.ex. `…/#spelare-kalle`.
-- Filtrera på säsong och spelläge.
+- **Laget:** vinstprocent, lagmatcher, form, svit, spelartabell (matcher, V–F, ±RP, K/D), rekord (största RP-lyft, bästa +/−, bästa duo) och lagets matchhistorik. Varje match går att fälla ut och visar RP efter, ±RP och K/D per spelare.
+- **En flik per spelare** (`#spelare-<namn>`): RP nu, ranked V–F och K/D för säsongen, vinstprocent senaste 20, RP-graf, alla rankade matcher (med vilka i gänget som var med) och pass i övriga lägen.
+- **Uppdatera-knappen** hämtar direkt från Arenyze. Det tar 1–2 minuter, sedan uppdateras sidan av sig själv.
 
 ## Så funkar det
+1. Trackern startas av cron-job.org var 10:e minut, men hämtar bara **var 40:e minut** under speltid (eller direkt med Uppdatera-knappen).
+2. Den hämtar varje spelares profil från **Arenyze** (r6-data.js). Profilen innehåller de senaste ~20 **rankade matcherna** med tid och RP efter varje match.
+3. Matcherna slås ihop med de som redan sparats, så historiken växer över tid. Missar trackern en hämtning kommer matcherna med nästa gång.
+4. RP-förändringen ger resultatet (plus = vinst, minus = förlust). **K/D per match** finns när exakt en ny rankad match har tillkommit sedan förra hämtningen.
+5. **Övriga lägen** (unranked, quick match) finns inte per match hos Arenyze. Där sparas skillnaden mellan två hämtningar som ett pass, t.ex. "2 V – 1 F, 15/9".
+6. Hemsidan räknar en **lagmatch** när minst två på whitelisten har en rankad match som slutade inom 4 minuter med samma resultat.
+7. Allt krypteras med AES-256-GCM (nyckel från lösenordet via PBKDF2) och sparas i `docs/data.enc.json`. Sidan dekrypterar i webbläsaren.
 
-1. Trackern körs var 15:e minut. GitHubs eget schema är opålitligt, så en extern tjänst (t.ex. cron-job.org) startar workflowet via GitHubs API. Se *Starta trackern var 15:e minut* nedan.
-2. Skriptet hämtar allas statistik **direkt från Ubisoft** i ett enda anrop, med ett eget Ubisoft-konto för trackern. Sessionen sparas krypterad mellan körningarna (i Actions-cachen, inte i repot), så trackern loggar bara in när den gått ut. Spelarnas Ubisoft-ID slås upp en gång och sparas krypterat.
-   - *Reserv:* utan Ubisoft-konto används Arenyze (`R6_API_KEY`). Det fungerar dåligt eftersom Arenyze cachar profilerna i flera timmar.
-   - Byts datakälla sätter trackern en ny startpunkt, så att gammal data inte blandas med ny.
-3. Det jämför med förra ögonblicksbilden och ser vilka som har spelat nya matcher.
-4. Det väntar sedan en körning till (cirka 15 min) så att Ubisoft hinner uppdatera alla som var med. Har något fortfarande ändrats väntar det igen, men högst 3 körningar.
-5. De som har exakt samma resultat (lika många vinster, förluster och avbrutna matcher i samma spelläge) räknas som en grupp som spelade ihop. Varje grupp med minst 2 spelare blir en match på sidan, med bara de spelare som var med. Den som spelade ensam räknas inte.
-6. Allt krypteras med AES-256-GCM (nyckel från ditt lösenord via PBKDF2) och sparas i `docs/data.enc.json`.
-7. Hemsidan (`docs/index.html`) laddar filen och dekrypterar den i webbläsaren när man skriver lösenordet.
+### Kvoten
+Arenyzes gratisplan ger 3 000 anrop i månaden, och varje hämtning kostar ett anrop per spelare. Trackern håller själv koll:
+- 10 % sparas till Uppdatera-knappen.
+- Resten delas jämnt på månadens återstående dagar. Räcker dagens del inte till var 40:e minut under hela speltiden glesas hämtningarna ut (med 7 spelare blir det ungefär var 50:e minut 16–02).
+- Rankade matcher går ändå inte förlorade, eftersom de senaste ~20 alltid kommer med.
 
 ## Kom igång
 
-### 1. Skapa ett Ubisoft-konto för trackern
-Skapa ett **nytt** Ubisoft-konto på account.ubisoft.com som bara trackern använder, inte ditt vanliga konto.
-- Det behöver inte äga spelet. Det räcker att kontot finns.
-- **Stäng av tvåstegsverifiering** för just det kontot, annars kan trackern inte logga in.
-- Logga in en gång själv i webbläsaren och godkänn eventuella villkor, så att kontot är "färdigt".
-
-### 2. Skapa repot
-Skapa ett nytt **publikt** repo på GitHub och ladda upp alla filer i den här mappen. Ett publikt repo ger obegränsade Actions-minuter, och inget känsligt syns eftersom datan är krypterad.
-
-### 3. Lägg in secrets
-Gå till **Settings → Secrets and variables → Actions → New repository secret** och lägg till:
+### 1. Secrets
+**Settings → Secrets and variables → Actions → New repository secret**:
 
 | Namn | Värde |
 |---|---|
-| `UBI_EMAIL` | E-posten till trackerns Ubisoft-konto |
-| `UBI_PASSWORD` | Lösenordet till trackerns Ubisoft-konto |
-| `SITE_PASSWORD` | Lösenordet till hemsidan. Använd minst 12 tecken, gärna en hel mening, t.ex. `tunnel-tor äter rälsen till frukost` |
+| `R6_API_KEY` | API-nyckel från r6.arenyze.com |
+| `SITE_PASSWORD` | Lösenordet till hemsidan. Minst 12 tecken, gärna en hel mening |
 | `PLAYERS` | Whitelisten, se nedan |
+| `DISPATCH_TOKEN` | Token för Uppdatera-knappen, se steg 2 |
 
-**Format för `PLAYERS`**, enkelt (smeknamn:Ubisoftnamn, separerade med komma):
+**Format för `PLAYERS`** (smeknamn:Ubisoftnamn, separerade med komma):
 ```
-Kalle:KalleR6, Olle:OlleTheGreat, Sara:SaraSniper, Ali:AliRush, Moa:MoaMain
+Kalle:KalleR6, Olle:OlleTheGreat, Sara:SaraSniper
 ```
 eller som JSON om någon spelar på konsol (`uplay` = PC, `psn`, `xbl`):
 ```json
@@ -52,40 +46,39 @@ eller som JSON om någon spelar på konsol (`uplay` = PC, `psn`, `xbl`):
  {"nick":"Olle","ubisoft":"OlleTheGreat","platform":"psn"}]
 ```
 
-### 4. Starta trackern var 15:e minut
-Skapa en fine-grained token på GitHub (Settings → Developer settings → Personal access tokens) med åtkomst till bara det här repot och **Actions: Read and write**. Skapa sedan ett jobb på cron-job.org som var 15:e minut gör:
+### 2. Token för schemat och Uppdatera-knappen
+Skapa en fine-grained token på GitHub (Settings → Developer settings → Personal access tokens) med åtkomst till **bara det här repot** och behörigheterna **Actions: Read and write** och **Contents: Read-only**.
+- Lägg den som secret `DISPATCH_TOKEN`. Den sparas krypterad i datafilen, så sidan kan starta en hämtning. Alla som har sidans lösenord kan alltså starta workflowet, men inte ändra koden.
+- Samma token kan användas av cron-job.org.
+
+### 3. cron-job.org
+Skapa ett jobb som **var 10:e minut** gör:
 - `POST https://api.github.com/repos/<användare>/<repo>/actions/workflows/tracker.yml/dispatches`
 - Headers: `Authorization: Bearer <token>`, `Accept: application/vnd.github+json`, `Content-Type: application/json`
 - Body: `{"ref":"main"}` (svaret ska vara 204)
 
-### 5. Slå på GitHub Pages
+Körningar som kommer för tidigt avslutas direkt utan att använda kvoten.
+
+### 4. GitHub Pages
 **Settings → Pages → Build and deployment → Source: GitHub Actions**.
 
-### 6. Kör första gången
-**Actions → Tracker → Run workflow**. Första körningen sätter bara en baslinje. Därefter räknas allt ni spelar tillsammans.
-
-Sidan hamnar på `https://<ditt-användarnamn>.github.io/<repo-namn>/`.
-
 ## Valfria inställningar
-Lägg dem under **Settings → Secrets and variables → Actions → Variables**:
+**Settings → Secrets and variables → Actions → Variables**:
 
-| Namn | Exempel | Vad |
+| Namn | Standard | Vad |
 |---|---|---|
-| `BOARDS` | `ranked,standard` | Bara räkna vissa spellägen. Tomt betyder alla. |
-| `GRACE_RUNS` | `3` | Hur många körningar skriptet som mest väntar innan matchen avgörs. |
-| `MIN_PLAYERS` | `2` | Minsta antal från whitelisten som måste ha spelat ihop för att matchen ska räknas. |
-| `ACTIVE_HOURS` | `0-24` | När trackern letar efter nya matcher. `16-2` = 16:00–02:00, `0-24` = dygnet runt, flera intervall med komma: `12-14,18-2`. (Med Arenyze är standard `16-2`.) |
-| `UBI_APP_ID` | | Byt bara om Ubisoft-inloggningen slutar fungera och någon tipsar om ett nytt Ubi-AppId. |
+| `INTERVAL_MINUTES` | `40` | Hur ofta trackern hämtar, som tätast. |
+| `ACTIVE_HOURS` | `16-2` | När trackern hämtar av sig själv. `0-24` = dygnet runt, flera intervall med komma: `12-14,18-2`. Uppdatera-knappen fungerar alltid. |
+| `MONTHLY_LIMIT` | `3000` | Anrop per månad i din Arenyze-plan. |
+| `BOARDS` | alla | Bara vissa spellägen, t.ex. `ranked,standard`. |
 | `TIMEZONE` | `Europe/Stockholm` | Tidszonen för `ACTIVE_HOURS`. |
 
 ## Bra att veta
-- **Ny säsong:** Ubisoft nollställer säsongsstatistiken. Trackern märker det, sätter en ny baslinje och behåller allt ni redan samlat.
-- **Byta lösenord:** den gamla filen går inte att läsa med det nya lösenordet. Ta bort `docs/data.enc.json` och börja om, eller be Claude om ett litet skript som krypterar om filen.
-- **Ändra whitelisten:** ändra `PLAYERS`. Trackern sätter då en ny baslinje, och statistiken som redan finns ligger kvar.
-- **Spelar ni utanför speltiderna** upptäcks matchen nästa gång någon av er spelar inom tiderna. Ändra `ACTIVE_HOURS` om era tider inte stämmer.
-- **Två matcher i rad** kan ibland slås ihop till en rad på sidan, eftersom trackern bara kollar var 15:e minut. Statistiken blir ändå rätt.
-- **Paus i schemat:** GitHub kan pausa schemalagda workflows i repon som inte haft någon aktivitet på 60 dagar. Har ni inte spelat på länge kan du slå på det igen under Actions.
-- **Kom ihåg-rutan** på sidan sparar lösenordet i webbläsaren. Använd den bara på egna enheter.
+- **Arenyze cachar** profilerna. Ibland dyker en match upp först vid nästa hämtning.
+- **Ny säsong:** RP-hopp större än 150 mellan två matcher räknas inte som vinst/förlust.
+- **Ändra whitelisten:** ändra `PLAYERS`. Den som tas bort försvinner från sidan.
+- **Byta lösenord:** ta bort `docs/data.enc.json` och börja om (rankade matcher hämtas in igen, de senaste ~20 per spelare).
+- **Kom ihåg-rutan** sparar lösenordet i webbläsaren. Använd den bara på egna enheter.
 
 ## Testa lokalt
 ```bash

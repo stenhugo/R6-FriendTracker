@@ -1,7 +1,8 @@
 // Hämtar statistik via r6-data.js (r6.arenyze.com) och gör om den till ett enkelt format:
-// { seasonId, boards: { ranked: { wins, losses, abandons, kills, deaths }, standard: {...}, ... } }
+// { snapshot: { seasonId, boards: { ranked: {...}, ... } }, history: [{ t, rp, rank }], fetchedAt }
 import { readFileSync } from 'node:fs';
 import r6pkg from 'r6-data.js';
+import { parseRankHistory } from './history.js';
 
 const { R6Client } = r6pkg;
 
@@ -59,17 +60,26 @@ function sumEntries(a, b) {
   return out;
 }
 
+// Det trackern behöver ur ett profilsvar: säsongsstatistik, rankad historik och när Arenyze hämtade datan.
+export function toResult(profile, allowedBoards = null) {
+  return {
+    snapshot: normalizeProfile(profile, allowedBoards),
+    history: parseRankHistory(profile),
+    fetchedAt: profile?.stats?._cache?.fetchedAt ?? null,
+  };
+}
+
 const PLATFORM_FAMILY = { uplay: 'pc', psn: 'psn', xbl: 'xbl' };
 
 export function createProvider({ apiKey, allowedBoards = null, mockFile = null }) {
   if (mockFile) {
     // Används i tester: filen innehåller { "<ubisoftnamn>": <profilsvar> }.
     return {
-      async getSnapshot(player) {
+      async getProfile(player) {
         const all = JSON.parse(readFileSync(mockFile, 'utf8'));
         const profile = all[player.ubisoft];
         if (!profile) throw new Error(`Mock saknar spelaren ${player.ubisoft}`);
-        return normalizeProfile(profile, allowedBoards);
+        return toResult(profile, allowedBoards);
       },
     };
   }
@@ -77,7 +87,7 @@ export function createProvider({ apiKey, allowedBoards = null, mockFile = null }
   if (!apiKey) throw new Error('R6_API_KEY saknas. Skapa en nyckel på r6.arenyze.com och lägg den som GitHub Secret.');
   const client = new R6Client({ apiKey });
   return {
-    async getSnapshot(player) {
+    async getProfile(player) {
       const platform = player.platform ?? 'uplay';
       const params = {
         nameOnPlatform: player.ubisoft,
@@ -88,12 +98,7 @@ export function createProvider({ apiKey, allowedBoards = null, mockFile = null }
       for (let attempt = 1; ; attempt++) {
         try {
           const profile = await client.players.getProfile(params);
-          // Felsökning: visa API:ts metadata (t.ex. cache) utan spelarnamn.
-          if (profile?.meta) {
-            const meta = JSON.stringify(profile.meta).split(player.ubisoft).join('<spelare>').slice(0, 400);
-            console.log(`API-meta: ${meta}`);
-          }
-          return normalizeProfile(profile, allowedBoards);
+          return toResult(profile, allowedBoards);
         } catch (err) {
           const status = err.response?.status;
           const body = err.response?.data;
