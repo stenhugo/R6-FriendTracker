@@ -19,9 +19,12 @@ function shape(v, depth = 0) {
   if (typeof v === 'number') return `num:${v > 1e9 ? v : (Number.isInteger(v) ? 'int' : 'float')}`;
   return typeof v;
 }
-const out = JSON.stringify({ topKeys: Object.keys(prof), history: shape(prof.history), seasons: shape(prof.seasons), meta: shape(prof.meta) });
-for (let i = 0; i < out.length; i += 3500) console.log(`::notice title=probe${i / 3500}::${out.slice(i, i + 3500)}`);
-// Tidsstämplar i historiken: avstånd mellan poster (minuter), visar om det är per match eller per dag.
-const flat = JSON.stringify(prof.history ?? {});
-const ts = [...flat.matchAll(/"(\d{4}-\d\d-\d\dT[\d:.]+Z?)"/g)].map((m) => m[1]).slice(0, 40);
-console.log(`::notice title=probe-times::${ts.join(' ')}`);
+const cacheOf = (b) => b && b._cache ? JSON.stringify(b._cache) : 'ingen';
+const ut = [...JSON.stringify(prof.stats ?? {}).matchAll(/"update_time":"([^"]+)"/g)].map((m) => m[1]);
+const hist = prof.history?.data?.history?.data ?? [];
+console.log(`::notice title=cache::stats=${cacheOf(prof.stats)} seasons=${cacheOf(prof.seasons)} history=${cacheOf(prof.history)} meta=${JSON.stringify(prof.meta).split(p.ubisoft).join('x')} update_time=${[...new Set(ut)].join(',')}`);
+console.log(`::notice title=histtimes::${hist.map((h) => h[0].slice(0, 16)).join(' ')}`);
+// körning 2 (efter 20 s): har cachen fyllts på?
+await new Promise((r) => setTimeout(r, 20000));
+const prof2 = await client.players.getProfile({ nameOnPlatform: p.ubisoft, platformType: p.platform, platform_families: 'pc' });
+console.log(`::notice title=cache2::stats=${cacheOf(prof2.stats)} history=${cacheOf(prof2.history)} seasons=${cacheOf(prof2.seasons)}`);
