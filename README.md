@@ -5,8 +5,8 @@ Matchhistorik för ett gäng som spelar Rainbow Six Siege tillsammans. Varje spe
 All data krypteras innan den sparas. Repot och hemsidan kan därför vara publika, men bara den som har lösenordet kan se statistiken.
 
 ## Hemsidan
-- **Laget:** vinstprocent, lagmatcher, form, svit, spelartabell (matcher, V–F, ±RP, K/D), rekord (största RP-lyft, bästa +/−, bästa duo) och lagets matchhistorik. Varje match går att fälla ut och visar RP efter, ±RP och K/D per spelare.
-- **En flik per spelare** (`#spelare-<namn>`): RP nu, ranked V–F och K/D för säsongen, vinstprocent senaste 20, RP-graf, alla rankade matcher (med vilka i gänget som var med) och pass i övriga lägen.
+- **Laget:** spelarna sorterade efter rank, vinstprocent, lagmatcher, form, svit, spelartabell (matcher, V–F, ±RP, K/D), rekord (största RP-lyft, bästa +/−, bästa duo) och lagets matchhistorik. Varje match går att fälla ut och visar RP efter, ±RP och K/D per spelare.
+- **En flik per spelare** (`#spelare-<namn>`): RP-graf med färgade rankband (t.ex. Silver 1, Guld 5), RP nu, ranked V–F och K/D för säsongen, vinstprocent senaste 20, RP-graf, alla rankade matcher (med vilka i gänget som var med) och pass i övriga lägen.
 - **Uppdatera-knappen** hämtar direkt från Arenyze. Det tar 1–2 minuter, sedan uppdateras sidan av sig själv.
 
 ## Så funkar det

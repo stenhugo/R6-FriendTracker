@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex, nofollow">
 <title>R6 Friendtracker</title>
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cpath d='M32 3 57 12v18c0 16-10.5 26.5-25 31C17.5 56.5 7 46 7 30V12z' fill='%23ff7a1a'/%3E%3Cpath d='M32 9 51 16v14c0 12.5-8 21-19 25-11-4-19-12.5-19-25V16z' fill='%230b0e13'/%3E%3Ctext x='32' y='40' text-anchor='middle' font-family='Arial Black,Arial,sans-serif' font-weight='900' font-size='21' fill='%23ff7a1a'%3ER6%3C/text%3E%3C/svg%3E">
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fontsource/oswald@5/600.css">
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fontsource/inter@5/400.css">
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fontsource/inter@5/600.css">
@@ -227,6 +228,7 @@
   .mates { font-size: 12px; color: var(--muted); }
   .mates b { color: var(--text); font-weight: 600; }
   .rp-svg text { fill: var(--muted); font-size: 11px; font-family: var(--mono); }
+  .rp-svg text.rk { font-family: var(--body); font-weight: 600; font-size: 12px; }
   @media (prefers-reduced-motion: reduce) { .refresh.spin svg { animation: none; } }
 </style>
 </head>
@@ -267,7 +269,7 @@
   <footer>
     Matchhistoriken kommer från Arenyze: de senaste rankade matcherna för varje spelare, med RP efter varje match.
     En lagmatch är en rankad match där minst två på whitelisten slutade samtidigt med samma resultat.
-    Kollar tre spelare var 20:e minut kl. 18–03 och hämtar alla när någon har spelat, eller direkt med Uppdatera. ≈ betyder gissad (fördelad) K/D.<br>
+    Kollar tre spelare var 20:e minut klockan 18:00–03:00 och hämtar alla när någon har spelat, eller direkt med Uppdatera. ≈ betyder gissad (fördelad) K/D.<br>
     Ett fanprojekt, inte kopplat till Ubisoft.
   </footer>
 </main>
@@ -295,6 +297,32 @@
     get(k) { try { return localStorage.getItem(k); } catch { return null; } },
     set(k, v) { try { localStorage.setItem(k, v); } catch {} },
     del(k) { try { localStorage.removeItem(k); } catch {} },
+  };
+
+  // Rankgränser (stämmer med Arenyzes ranknamn): Koppar V börjar på 1000 RP, 100 RP per division.
+  const TIERS = [
+    { key: 'COPPER', sv: 'Koppar', color: '#c0683a' },
+    { key: 'BRONZE', sv: 'Brons', color: '#b08350' },
+    { key: 'SILVER', sv: 'Silver', color: '#aab4c2' },
+    { key: 'GOLD', sv: 'Guld', color: '#e8b931' },
+    { key: 'PLATINUM', sv: 'Platina', color: '#38c8c0' },
+    { key: 'EMERALD', sv: 'Smaragd', color: '#30c46c' },
+    { key: 'DIAMOND', sv: 'Diamant', color: '#a98bff' },
+    { key: 'CHAMPION', sv: 'Champion', color: '#ff4d6d' },
+  ];
+  const divOf = (rp) => (rp >= 1000 ? Math.min(Math.floor((rp - 1000) / 100), 39) : -1);
+  const tierOf = (rp) => (divOf(rp) < 0 ? null : TIERS[Math.floor(divOf(rp) / 5)]);
+  const rankLabel = (rp) => { const d = divOf(rp); return d < 0 ? 'Unranked' : `${TIERS[Math.floor(d / 5)].sv} ${5 - (d % 5)}`; };
+  // Arenyzes namn ("GOLD 4", "Silver 2", "PLATINUM V") på svenska.
+  const ROMAN = { I: 1, II: 2, III: 3, IV: 4, V: 5 };
+  const rankSv = (name) => {
+    if (!name) return '';
+    const m = String(name).trim().toUpperCase().match(/^([A-Z]+)\s*([IVX]+|\d+)?$/);
+    if (!m) return String(name);
+    const t = TIERS.find((x) => x.key === m[1]);
+    if (!t) return m[1] === 'UNRANKED' ? 'Unranked' : String(name);
+    const n = m[2] ? (ROMAN[m[2]] ?? m[2]) : '';
+    return `${t.sv}${n ? ' ' + n : ''}`;
   };
 
   const TEAM_WINDOW = 4 * 60 * 1000;   // matcher som slutar inom 4 min räknas som samma match
@@ -430,11 +458,14 @@
     }
     $('content').innerHTML = current ? playerView(current) : teamView();
     document.title = current ? `${current.nick} · R6 Friendtracker` : 'R6 Friendtracker';
+    drawChart();
   }
 
   function renderStatus() {
     const sc = state?.schedule;
-    const plan = sc ? ` · kollar var ${sc.interval}:e min ${sc.hours.replace('-', '–')}` : '';
+    const hh = (h) => String(Number(h) % 24).padStart(2, '0') + ':00';
+    const hours = sc ? sc.hours.split(',').map((x) => x.trim().split('-').map(hh).join('–')).join(', ') : '';
+    const plan = sc ? ` · kollar var ${sc.interval}:e min klockan ${hours}` : '';
     if (!state?.lastFetch) { $('updated').textContent = 'Inget hämtat än' + plan; return; }
     const last = new Date(state.lastFetch);
     const ago = Math.round((Date.now() - last) / 60000);
@@ -468,7 +499,7 @@
       const kd = es.filter((e) => e.k != null);
       const k = kd.reduce((s, e) => s + e.k, 0), d = kd.reduce((s, e) => s + e.d, 0);
       return { p, n: es.length, w, l, rp, k: kd.length ? k : null, d: kd.length ? d : null, kn: kd.length, ke: kd.filter((e) => e.est).length };
-    }).sort((a, b) => b.n - a.n || b.rp - a.rp);
+    }).sort((a, b) => (b.p.current.rp ?? -1) - (a.p.current.rp ?? -1) || b.n - a.n);
 
     // Rekord.
     let topRp = null, topKd = null;
@@ -508,7 +539,7 @@
           <div class="panel scroll"><table>
             <thead><tr><th>Spelare</th><th>Matcher</th><th>V–F</th><th class="hide-sm">Vinst</th><th>RP</th><th>K/D</th></tr></thead>
             <tbody>${rows.map((r) => `<tr>
-              <td><a href="#spelare-${r.p.slug}" class="who" style="color:inherit;text-decoration:none"><span class="avatar">${initial(r.p.nick)}</span><span><span class="name">${esc(r.p.nick)}</span><div class="handle">${esc(r.p.current.rank ?? '')}${r.p.current.rp != null ? ' · ' + r.p.current.rp + ' RP' : ''}</div></span></a></td>
+              <td><a href="#spelare-${r.p.slug}" class="who" style="color:inherit;text-decoration:none"><span class="avatar">${initial(r.p.nick)}</span><span><span class="name">${esc(r.p.nick)}</span><div class="handle">${esc(rankSv(r.p.current.rank))}${r.p.current.rp != null ? ' · ' + r.p.current.rp + ' RP' : ''}</div></span></a></td>
               <td class="num">${r.n}</td>
               <td class="num">${r.w}–${r.l}</td>
               <td class="num hide-sm">${r.w + r.l ? Math.round((r.w / (r.w + r.l)) * 100) + '%' : '–'}</td>
@@ -551,7 +582,7 @@
       </summary>
       <div class="mbody scroll"><table>
         <thead><tr><th>Spelare</th><th>RP efter</th><th>±RP</th><th>K</th><th>D</th><th>K/D</th></tr></thead>
-        <tbody>${m.entries.map((e) => `<tr><td>${esc(nickOf(e.pid))}${e.rank ? `<span class="tag">${esc(e.rank)}</span>` : ''}</td><td class="num">${e.rp}</td><td class="num ${e.delta > 0 ? 'pos' : e.delta < 0 ? 'neg' : 'dim'}">${e.delta != null ? signed(e.delta) : '–'}</td><td class="num">${e.k != null ? (e.est ? '≈' : '') + n1(e.k) : '–'}</td><td class="num">${e.d != null ? (e.est ? '≈' : '') + n1(e.d) : '–'}</td><td class="num ${kdCls(e.k, e.d)}">${e.k != null ? (e.est ? '≈' : '') + kdTxt(e.k, e.d) : '–'}${estTag(e)}</td></tr>`).join('')}</tbody>
+        <tbody>${m.entries.map((e) => `<tr><td>${esc(nickOf(e.pid))}${e.rank ? `<span class="tag">${esc(rankSv(e.rank))}</span>` : ''}</td><td class="num">${e.rp}</td><td class="num ${e.delta > 0 ? 'pos' : e.delta < 0 ? 'neg' : 'dim'}">${e.delta != null ? signed(e.delta) : '–'}</td><td class="num">${e.k != null ? (e.est ? '≈' : '') + n1(e.k) : '–'}</td><td class="num">${e.d != null ? (e.est ? '≈' : '') + n1(e.d) : '–'}</td><td class="num ${kdCls(e.k, e.d)}">${e.k != null ? (e.est ? '≈' : '') + kdTxt(e.k, e.d) : '–'}${estTag(e)}</td></tr>`).join('')}</tbody>
       </table>
       ${anyEst ? '<div class="note">≈ = gissning. Spelaren hade flera nya matcher sedan förra kollen, så kills och deaths är fördelade jämnt.</div>' : ''}${ks.length < m.entries.length ? '<div class="note">Saknas K/D: matchen fanns redan när trackern började, eller så gick statistiken inte att matcha.</div>' : ''}</div>
     </details>`;
@@ -567,25 +598,49 @@
     </li>`;
   }
 
-  function rpChart(matches) {
-    const pts = matches.slice(-60);
+  function rpChart(matches, width = 800) {
+    // Placeringsmatcher (0 RP, "Unranked") hoppas över i grafen.
+    const pts = matches.filter((m) => m.rp >= 1000).slice(-60);
     if (pts.length < 2) return '<div class="empty">För få matcher för en graf än.</div>';
-    const W = 800, H = 260, P = { l: 48, r: 12, t: 14, b: 26 };
+    const W = Math.max(320, Math.round(width)), H = 300, P = { l: 48, r: W < 500 ? 78 : 92, t: 12, b: 26 };
     const rps = pts.map((m) => m.rp);
-    let lo = Math.min(...rps), hi = Math.max(...rps);
-    if (hi - lo < 50) { lo -= 25; hi += 25; }
+    // Visa hela divisioner, med minst en division marginal.
+    let lo = Math.floor(Math.min(...rps) / 100) * 100 - 100;
+    let hi = Math.ceil((Math.max(...rps) + 1) / 100) * 100 + 100;
+    lo = Math.max(1000, lo);
+    if (hi - lo < 400) { const pad = (400 - (hi - lo)) / 2; lo = Math.max(1000, lo - Math.ceil(pad / 100) * 100); hi = lo + 400; }
     const x = (i) => P.l + (i / (pts.length - 1)) * (W - P.l - P.r);
     const y = (v) => P.t + (1 - (v - lo) / (hi - lo)) * (H - P.t - P.b);
+    const bands = [];
+    for (let v = lo; v < hi; v += 100) {
+      const t = tierOf(v);
+      const d = divOf(v);
+      const y0 = y(v + 100), y1 = y(v);
+      const tierStart = d % 5 === 0;
+      bands.push(`<rect x="${P.l}" y="${y0}" width="${W - P.l - P.r}" height="${y1 - y0}" fill="${t.color}" fill-opacity="${d % 2 ? 0.12 : 0.2}"/>`);
+      bands.push(`<line x1="${P.l}" x2="${W - P.r}" y1="${y1}" y2="${y1}" stroke="${t.color}" stroke-opacity="${tierStart ? 0.7 : 0.18}" stroke-width="${tierStart ? 1.5 : 1}" vector-effect="non-scaling-stroke"/>`);
+      bands.push(`<text class="rk" x="${W - P.r + 8}" y="${(y0 + y1) / 2 + 4}" fill="${t.color}">${rankLabel(v)}</text>`);
+      bands.push(`<text x="${P.l - 8}" y="${y1 + 4}" text-anchor="end">${v}</text>`);
+    }
     const path = pts.map((m, i) => `${i ? 'L' : 'M'}${x(i).toFixed(1)},${y(m.rp).toFixed(1)}`).join('');
-    const ticks = [lo, (lo + hi) / 2, hi].map((v) => Math.round(v));
-    return `<svg class="rp-svg" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="img" aria-label="RP över tid">
-      ${ticks.map((v) => `<line x1="${P.l}" x2="${W - P.r}" y1="${y(v)}" y2="${y(v)}" stroke="#232c38"/><text x="${P.l - 8}" y="${y(v) + 4}" text-anchor="end">${v}</text>`).join('')}
-      <path d="${path}" fill="none" stroke="#ff7a1a" stroke-width="2" vector-effect="non-scaling-stroke"/>
-      ${pts.map((m, i) => `<circle cx="${x(i)}" cy="${y(m.rp)}" r="3" fill="${m.result === 'W' ? '#3ccf8e' : m.result === 'L' ? '#ff5a5f' : '#8793a3'}"><title>${dateFmt.format(Date.parse(m.t))}: ${m.rp} RP${m.delta != null ? ' (' + signed(m.delta) + ')' : ''}</title></circle>`).join('')}
+    return `<svg class="rp-svg" viewBox="0 0 ${W} ${H}" role="img" aria-label="RP över tid med rankgränser">
+      ${bands.join('')}
+      <path d="${path}" fill="none" stroke="#e7ebf0" stroke-width="2" stroke-linejoin="round" vector-effect="non-scaling-stroke"/>
+      ${pts.map((m, i) => `<circle cx="${x(i)}" cy="${y(m.rp)}" r="3.5" fill="${m.result === 'W' ? '#3ccf8e' : m.result === 'L' ? '#ff5a5f' : '#8793a3'}" stroke="#0b0e13" stroke-width="1.5"><title>${dateFmt.format(Date.parse(m.t))}: ${m.rp} RP · ${rankLabel(m.rp)}${m.delta != null ? ' (' + signed(m.delta) + ')' : ''}</title></circle>`).join('')}
       <text x="${P.l}" y="${H - 6}">${dayFmt.format(Date.parse(pts[0].t))}</text>
       <text x="${W - P.r}" y="${H - 6}" text-anchor="end">${dayFmt.format(Date.parse(pts[pts.length - 1].t))}</text>
     </svg>`;
   }
+
+  // Grafen ritas efter rutans faktiska bredd, så att texten inte sträcks ut.
+  function drawChart() {
+    const fig = $('rpfig');
+    if (!fig) return;
+    const p = view.byId[fig.dataset.pid];
+    if (p) fig.innerHTML = rpChart(p.matches, fig.clientWidth);
+  }
+  let resizeT = null;
+  window.addEventListener('resize', () => { clearTimeout(resizeT); resizeT = setTimeout(drawChart, 150); });
 
   function playerView(p) {
     const ms = [...p.matches].reverse();
@@ -601,15 +656,15 @@
     const okey = 'o-' + p.id;
     const on = lim(okey, 10);
     return `
-      <div class="phead"><span class="avatar">${initial(p.nick)}</span><div><h2 class="pname">${esc(p.nick)}</h2><div class="handle">${esc(p.current.rank ?? 'Ingen rank än')}</div></div></div>
+      <div class="phead"><span class="avatar">${initial(p.nick)}</span><div><h2 class="pname">${esc(p.nick)}</h2><div class="handle">${esc(rankSv(p.current.rank) || 'Ingen rank än')}</div></div></div>
       <div class="tiles">
-        <div class="tile hero"><div class="label">RP nu</div><div class="value">${p.current.rp ?? '–'}</div><div class="sub">${esc(p.current.rank ?? '')}</div></div>
+        <div class="tile hero"><div class="label">RP nu</div><div class="value">${p.current.rp ?? '–'}</div><div class="sub">${esc(rankSv(p.current.rank))}</div></div>
         <div class="tile"><div class="label">Ranked säsong</div><div class="value">${rb ? rb.wins + '–' + rb.losses : '–'}</div><div class="sub">vinster–förluster</div></div>
         <div class="tile"><div class="label">K/D säsong</div><div class="value ${rb ? kdCls(rb.kills, rb.deaths) : ''}">${rb ? kdTxt(rb.kills, rb.deaths) : '–'}</div><div class="sub">ranked</div></div>
         <div class="tile"><div class="label">Senaste 20</div><div class="value">${last20.length ? Math.round((l20w / last20.length) * 100) + '%' : '–'}</div><div class="sub">${l20w} V · ${last20.length - l20w} F</div></div>
         <div class="tile"><div class="label">Med laget</div><div class="value">${withTeam}</div><div class="sub">av ${ms.length} sparade matcher</div></div>
       </div>
-      <section class="psec"><h2>RP över tid</h2><div class="panel chartwrap"><div class="fig">${rpChart(p.matches)}</div></div></section>
+      <section class="psec"><h2>RP över tid</h2><div class="panel chartwrap"><div class="fig" id="rpfig" data-pid="${esc(p.id)}"></div></div></section>
       <section class="psec"><h2>Rankade matcher</h2>
         ${ms.some((m) => m.est) ? '<p class="dim" style="font-size:13px;margin:-4px 0 12px">K/D märkt <span class="est">fördelad</span> är en gissning: flera matcher upptäcktes på en gång, så kills och deaths är delade jämnt.</p>' : ''}
         <div class="panel scroll"><table>
