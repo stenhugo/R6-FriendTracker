@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { parseRankHistory, mergePlayer, recompute } from '../src/history.js';
-import { rollQuota, decide, inActiveHours, activeMinutes } from '../src/schedule.js';
+import { parseRankHistory, mergePlayer, recompute, hasNew } from '../src/history.js';
+import { rollQuota, decide, inActiveHours, pickProbes } from '../src/schedule.js';
 import { runOnce } from '../src/track.js';
 
 const H = (list) => ({ history: { data: { history: { data: list.map(([t, v]) => [t, { value: v, metadata: { rank: 'GOLD II' } }]) } } } });
@@ -35,14 +35,30 @@ test('historiken växer och dubbletter slås ihop', () => {
   assert.equal(p.nick, 'A');
 });
 
-test('K/D sätts när exakt en ny rankad match tillkommit', () => {
+test('K/D: exakt för en ny match, fördelad (gissning) för flera', () => {
   let p = mergePlayer(null, { history: parseRankHistory(H([['2026-12-10T20:00:00Z', 1000]])), snapshot: snap({ wins: 5, kills: 50, deaths: 40 }), now: 't1' });
   p = mergePlayer(p, { history: parseRankHistory(H([['2026-12-10T20:00:00Z', 1000], ['2026-12-10T20:30:00Z', 1022]])), snapshot: snap({ wins: 6, kills: 58, deaths: 43 }), now: 't2' });
   assert.equal(p.matches[1].k, 8);
   assert.equal(p.matches[1].d, 3);
-  // Två nya på en gång: ingen K/D (går inte att dela upp).
-  p = mergePlayer(p, { history: parseRankHistory(H([['2026-12-10T21:00:00Z', 1040], ['2026-12-10T21:30:00Z', 1060]])), snapshot: snap({ wins: 8, kills: 70, deaths: 50 }), now: 't3' });
-  assert.equal(p.matches[3].k, undefined);
+  assert.equal(p.matches[1].est, undefined);
+  // Tre nya på en gång (t.ex. spelade före 18): 21 kills och 15 deaths delas på 3.
+  p = mergePlayer(p, {
+    history: parseRankHistory(H([['2026-12-11T12:00:00Z', 1040], ['2026-12-11T12:30:00Z', 1020], ['2026-12-11T13:00:00Z', 1041]])),
+    snapshot: snap({ wins: 8, losses: 1, kills: 79, deaths: 58 }),
+    now: 't3',
+  });
+  assert.deepEqual(p.matches.slice(2).map((m) => [m.k, m.d, m.est]), [[7, 5, 3], [7, 5, 3], [7, 5, 3]]);
+  assert.equal(p.matches[1].est, undefined); // gamla exakta orörda
+});
+
+test('inget nytt: spelaren lämnas orörd', () => {
+  const h = parseRankHistory(H([['2026-12-10T20:00:00Z', 1000]]));
+  const p = mergePlayer(null, { history: h, snapshot: snap({ wins: 1 }), now: 't1' });
+  assert.equal(hasNew(p, { history: h, snapshot: snap({ wins: 1 }) }), false);
+  assert.equal(hasNew(p, { history: h, snapshot: snap({ wins: 1, kills: 3 }) }), true);
+  const same = mergePlayer(p, { history: h, snapshot: snap({ wins: 1 }), now: 't2' });
+  assert.equal(same.changed, false);
+  assert.equal(same.lastAt, 't1');
 });
 
 test('övriga lägen sparas som pass', () => {
@@ -54,46 +70,61 @@ test('övriga lägen sparas som pass', () => {
   assert.equal(p.other.length, 1);
 });
 
-test('speltider och aktiva minuter', () => {
-  assert.equal(inActiveHours('2026-12-14T14:59:00Z', '16-2'), false); // 15:59 Sthlm
-  assert.equal(inActiveHours('2026-12-14T00:30:00Z', '16-2'), true); // 01:30
-  assert.equal(activeMinutes('16-2'), 600);
-  assert.equal(activeMinutes('0-24'), 1440);
+test('speltid 18-03 och vilka som kollas', () => {
+  assert.equal(inActiveHours('2026-12-14T16:59:00Z', '18-3'), false); // 17:59 Sthlm
+  assert.equal(inActiveHours('2026-12-14T17:00:00Z', '18-3'), true); // 18:00
+  assert.equal(inActiveHours('2026-12-14T01:59:00Z', '18-3'), true); // 02:59
+  assert.equal(inActiveHours('2026-12-14T02:00:00Z', '18-3'), false); // 03:00
+  const players = ['Gustav', 'Jonte', 'C', 'D', 'E', 'F', 'G'].map((n) => ({ ubisoft: n + 'X', nick: n }));
+  const thirds = [];
+  for (let i = 0; i < 6; i++) {
+    const { probes, fixedFound } = pickProbes(players, new Date(Date.UTC(2026, 11, 14, 18, i * 20)).toISOString(), { fixed: ['gustav', 'JONTE'] });
+    assert.equal(fixedFound, 2);
+    assert.deepEqual(probes.slice(0, 2).map((p) => p.nick), ['Gustav', 'Jonte']);
+    thirds.push(probes[2].nick);
+  }
+  assert.equal(new Set(thirds.slice(0, 5)).size, 5); // en ny tredje varje gång
 });
 
-test('kvoten: 40 min när den räcker, glesare annars, knappen går alltid före', () => {
-  const now = '2026-12-01T17:00:00Z';
-  const q5 = rollQuota(null, now, { limit: 3000, players: 5 });
-  assert.equal(q5.dayBudget, 87); // 2700 / 31 dagar
-  const d5 = decide({ quota: q5, lastFetch: '2026-12-01T16:21:00Z', now, players: 5 });
-  assert.equal(d5.interval, 40);
-  assert.equal(d5.run, true);
-  const q7 = rollQuota(null, now, { limit: 3000, players: 7 });
-  const d7 = decide({ quota: q7, lastFetch: '2026-12-01T16:21:00Z', now, players: 7 });
-  assert.equal(d7.interval, 50); // 12 hämtningar på 600 min
-  assert.equal(d7.run, false);
-  assert.equal(decide({ quota: q7, lastFetch: '2026-12-01T16:59:00Z', now, players: 7, force: true }).run, true);
-  assert.equal(decide({ quota: { ...q7, used: 2995 }, now, players: 7, force: true }).run, false);
-  assert.equal(decide({ quota: q5, now: '2026-12-01T09:00:00Z', players: 5 }).run, false); // 10:00, utanför speltid
+test('kvoten och tidsgränsen', () => {
+  const now = '2026-12-01T18:00:00Z';
+  const q = rollQuota(null, now, { limit: 3000 });
+  assert.equal(q.dayBudget, 91); // 2850 / 31
+  assert.equal(decide({ quota: q, lastCheck: '2026-12-01T17:45:00Z', now, probeCost: 3 }).run, false); // 15 min sedan
+  assert.equal(decide({ quota: q, lastCheck: '2026-12-01T17:40:00Z', now, probeCost: 3 }).run, true);
+  assert.equal(decide({ quota: { ...q, dayUsed: 90 }, now, probeCost: 3 }).run, false);
+  assert.equal(decide({ quota: { ...q, dayUsed: 90 }, now, probeCost: 3, force: true }).run, true);
+  assert.equal(decide({ quota: q, now: '2026-12-01T12:00:00Z', probeCost: 3 }).run, false); // 13:00
 });
 
-test('en körning hämtar alla, räknar anrop och tål att en spelare felar', async () => {
-  const players = [{ ubisoft: 'A', platform: 'uplay', nick: 'a' }, { ubisoft: 'B', platform: 'uplay', nick: 'b' }];
-  const provider = {
-    async getProfile(p) {
-      if (p.ubisoft === 'B') throw new Error('500');
-      return { snapshot: snap(), history: parseRankHistory(H([['2026-12-10T20:00:00Z', 1000]])) };
-    },
-  };
-  const r = await runOnce({ state: { v: 1, matches: [1] }, players, provider, now: '2026-12-10T19:00:00Z', force: true });
-  assert.equal(r.fetched, true);
-  assert.equal(r.calls, 2);
-  assert.equal(r.state.quota.used, 2);
-  assert.equal(r.state.players['uplay:a'].matches.length, 1);
-  assert.equal(r.state.players['uplay:b'], undefined);
-  assert.equal(r.state.matches, undefined); // gamla formatet borta
-  // Direkt efteråt, utan knapp: för tidigt.
-  const r2 = await runOnce({ state: r.state, players, provider, now: '2026-12-10T19:10:00Z' });
-  assert.equal(r2.fetched, false);
-  assert.equal(r2.calls, 0);
+const seven = ['Gustav', 'Jonte', 'C', 'D', 'E', 'F', 'G'].map((n) => ({ ubisoft: n + 'X', platform: 'uplay', nick: n }));
+const prov = (table) => {
+  const p = { calls: [], async getProfile(pl) { p.calls.push(pl.nick); const t = table[pl.nick] ?? 0; return { snapshot: snap({ wins: t, kills: t * 7, deaths: t * 5 }), history: parseRankHistory(H(Array.from({ length: t }, (_, i) => [`2026-12-10T1${i}:00:00Z`, 1000 + i * 20]))) }; } };
+  return p;
+};
+
+test('3 kollas; har någon spelat hämtas resten', async () => {
+  const now = '2026-12-10T19:00:00Z';
+  // Första gången: inget sparat = allt är nytt, alla hämtas.
+  let r = await runOnce({ state: null, cache: null, players: seven, provider: prov({}), now });
+  assert.equal(r.calls, 7);
+  // Ingen har spelat: bara 3 anrop, och datan ändras inte.
+  const p2 = prov({});
+  const r2 = await runOnce({ state: r.state, cache: r.cache, players: seven, provider: p2, now: '2026-12-10T19:20:00Z' });
+  assert.equal(r2.calls, 3);
+  assert.equal(r2.changed, false);
+  assert.deepEqual(p2.calls.slice(0, 2), ['Gustav', 'Jonte']);
+  // Jonte har spelat 2 matcher: alla hämtas, och hans K/D fördelas på 2.
+  const p3 = prov({ Jonte: 2 });
+  const r3 = await runOnce({ state: r2.state, cache: r2.cache, players: seven, provider: p3, now: '2026-12-10T19:40:00Z' });
+  assert.equal(r3.calls, 7);
+  assert.equal(r3.changed, true);
+  const j = r3.state.players['uplay:jontex'].matches;
+  assert.deepEqual(j.map((m) => [m.k, m.d, m.est]), [[7, 5, 2], [7, 5, 2]]);
+  assert.equal(r3.cache.quota.used, 17);
+});
+
+test('Uppdatera-knappen hämtar alla direkt', async () => {
+  const r = await runOnce({ state: null, cache: { lastCheck: '2026-12-10T12:59:00Z' }, players: seven, provider: prov({}), now: '2026-12-10T13:00:00Z', force: true });
+  assert.equal(r.calls, 7);
 });

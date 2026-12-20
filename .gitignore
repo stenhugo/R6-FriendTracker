@@ -1,3 +1,4 @@
 node_modules/
 .env
 .ubi-session.enc.json
+.tracker-cache.json

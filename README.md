@@ -10,19 +10,21 @@ All data krypteras innan den sparas. Repot och hemsidan kan därför vara publik
 - **Uppdatera-knappen** hämtar direkt från Arenyze. Det tar 1–2 minuter, sedan uppdateras sidan av sig själv.
 
 ## Så funkar det
-1. Trackern startas av cron-job.org var 10:e minut, men hämtar bara **var 40:e minut** under speltid (eller direkt med Uppdatera-knappen).
-2. Den hämtar varje spelares profil från **Arenyze** (r6-data.js). Profilen innehåller de senaste ~20 **rankade matcherna** med tid och RP efter varje match.
-3. Matcherna slås ihop med de som redan sparats, så historiken växer över tid. Missar trackern en hämtning kommer matcherna med nästa gång.
-4. RP-förändringen ger resultatet (plus = vinst, minus = förlust). **K/D per match** finns när exakt en ny rankad match har tillkommit sedan förra hämtningen.
-5. **Övriga lägen** (unranked, quick match) finns inte per match hos Arenyze. Där sparas skillnaden mellan två hämtningar som ett pass, t.ex. "2 V – 1 F, 15/9".
-6. Hemsidan räknar en **lagmatch** när minst två på whitelisten har en rankad match som slutade inom 4 minuter med samma resultat.
-7. Allt krypteras med AES-256-GCM (nyckel från lösenordet via PBKDF2) och sparas i `docs/data.enc.json`. Sidan dekrypterar i webbläsaren.
+1. cron-job.org startar workflowet var 10:e minut. Trackern **kollar var 20:e minut mellan 18 och 03** (för tidiga körningar avslutas direkt utan API-anrop).
+2. Varje kontroll hämtar **tre spelare** från Arenyze: Gustav och Jonte alltid, plus en tredje som byts varje gång (i tur och ordning).
+3. **Har någon av de tre spelat** (ny rankad match eller ändrad statistik) hämtas alla andra direkt. Har ingen spelat sparas ingenting.
+4. Profilen innehåller de senaste ~20 **rankade matcherna** med tid och RP efter matchen. De slås ihop med de som redan sparats, så historiken växer. Matcher spelade utanför 18–03 kommer med vid nästa kontroll.
+5. RP-förändringen ger resultatet (plus = vinst, minus = förlust).
+6. **K/D per match** räknas ur skillnaden i säsongens kills/deaths sedan förra hämtningen, för varje spelare för sig:
+   - en ny match: exakt K/D.
+   - flera nya matcher (t.ex. 3 spelade före 18): kills och deaths delas jämnt mellan dem. Det är en **gissning** och visas med ≈ och etiketten *fördelad ÷3* på sidan.
+7. **Övriga lägen** (unranked, quick match) finns inte per match. De sparas som pass mellan två kontroller.
+8. Hemsidan bygger en **simulerad lagmatchhistorik**: slutade minst två av er en rankad match inom 4 minuter med samma resultat är det en lagmatch. Lag-K/D räknas på alla lagmatcher, och det står hur många värden som är fördelade.
+9. Uppdatera-knappen hämtar alla direkt, när som helst.
+10. Allt krypteras med AES-256-GCM (nyckel från lösenordet via PBKDF2) och sparas i `docs/data.enc.json`. Kvoträknaren sparas i Actions-cachen (inga namn), så datafilen committas bara när något nytt hänt.
 
 ### Kvoten
-Arenyzes gratisplan ger 3 000 anrop i månaden, och varje hämtning kostar ett anrop per spelare. Trackern håller själv koll:
-- 10 % sparas till Uppdatera-knappen.
-- Resten delas jämnt på månadens återstående dagar. Räcker dagens del inte till var 40:e minut under hela speltiden glesas hämtningarna ut (med 7 spelare blir det ungefär var 50:e minut 16–02).
-- Rankade matcher går ändå inte förlorade, eftersom de senaste ~20 alltid kommer med.
+Arenyzes gratisplan ger 3 000 anrop i månaden (ett per spelare och hämtning). Med 7 spelare och ~3 matcher per dag blir det ungefär 27 kontroller × 3 anrop × 30 dagar ≈ 2 430, plus ~4 extra anrop per upptäckt match ≈ 360, totalt **≈ 2 800 i månaden**. 5 % av kvoten sparas till knappen och resten delas jämnt per dag; är dagens del slut pausas schemat till nästa dag.
 
 ## Kom igång
 
@@ -52,7 +54,7 @@ Skapa en fine-grained token på GitHub (Settings → Developer settings → Pers
 - Samma token kan användas av cron-job.org.
 
 ### 3. cron-job.org
-Skapa ett jobb som **var 10:e minut** gör:
+Skapa ett jobb som **var 10:e minut** gör (då träffar kontrollerna var 20:e minut):
 - `POST https://api.github.com/repos/<användare>/<repo>/actions/workflows/tracker.yml/dispatches`
 - Headers: `Authorization: Bearer <token>`, `Accept: application/vnd.github+json`, `Content-Type: application/json`
 - Body: `{"ref":"main"}` (svaret ska vara 204)
@@ -67,8 +69,10 @@ Körningar som kommer för tidigt avslutas direkt utan att använda kvoten.
 
 | Namn | Standard | Vad |
 |---|---|---|
-| `INTERVAL_MINUTES` | `40` | Hur ofta trackern hämtar, som tätast. |
-| `ACTIVE_HOURS` | `16-2` | När trackern hämtar av sig själv. `0-24` = dygnet runt, flera intervall med komma: `12-14,18-2`. Uppdatera-knappen fungerar alltid. |
+| `INTERVAL_MINUTES` | `20` | Hur ofta trackern kollar. |
+| `ACTIVE_HOURS` | `18-3` | När trackern kollar av sig själv. `0-24` = dygnet runt, flera intervall med komma: `12-14,18-2`. Uppdatera-knappen fungerar alltid. |
+| `ALWAYS_CHECK` | `Gustav,Jonte` | Smeknamn (eller Ubisoftnamn) som kollas varje gång. |
+| `EXTRA_CHECKS` | `1` | Hur många av de övriga som kollas varje gång, i tur och ordning. |
 | `MONTHLY_LIMIT` | `3000` | Anrop per månad i din Arenyze-plan. |
 | `BOARDS` | alla | Bara vissa spellägen, t.ex. `ranked,standard`. |
 | `TIMEZONE` | `Europe/Stockholm` | Tidszonen för `ACTIVE_HOURS`. |

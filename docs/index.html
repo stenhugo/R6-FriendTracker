@@ -222,6 +222,7 @@
   .banner.ok { background: #3ccf8e14; border-color: #3ccf8e44; color: var(--win); }
   .banner.bad { background: #ff5a5f14; border-color: #ff5a5f44; color: var(--loss); }
   td.num { white-space: nowrap; }
+  .est { color: var(--wait); font-size: 10px; font-family: var(--head); letter-spacing: .08em; text-transform: uppercase; border: 1px solid #f5c54255; border-radius: 3px; padding: 1px 5px; margin-left: 6px; white-space: nowrap; vertical-align: 1px; }
   .tag { font-size: 11px; color: var(--muted); border: 1px solid var(--line); border-radius: 3px; padding: 1px 6px; margin-left: 6px; white-space: nowrap; }
   .mates { font-size: 12px; color: var(--muted); }
   .mates b { color: var(--text); font-weight: 600; }
@@ -266,7 +267,7 @@
   <footer>
     Matchhistoriken kommer från Arenyze: de senaste rankade matcherna för varje spelare, med RP efter varje match.
     En lagmatch är en rankad match där minst två på whitelisten slutade samtidigt med samma resultat.
-    Hämtas var 40:e minut under speltid, eller direkt med Uppdatera.<br>
+    Kollar tre spelare var 20:e minut kl. 18–03 och hämtar alla när någon har spelat, eller direkt med Uppdatera. ≈ betyder gissad (fördelad) K/D.<br>
     Ett fanprojekt, inte kopplat till Ubisoft.
   </footer>
 </main>
@@ -280,6 +281,10 @@
   const fmt = (n, dec = 2) => Number(n).toFixed(dec).replace('.', ',');
   const signed = (n) => (n > 0 ? '+' : n < 0 ? '−' : '±') + Math.abs(n);
   const kdTxt = (k, d) => (k == null || d == null ? '–' : fmt(d ? k / d : k));
+  // Fördelade (gissade) värden kan ha decimaler: visa med en decimal och ≈.
+  const n1 = (x) => (Number.isInteger(x) ? String(x) : fmt(x, 1));
+  const kdPair = (m) => (m.k == null ? '–' : `${m.est ? '≈' : ''}${n1(m.k)}/${n1(m.d)}`);
+  const estTag = (m) => (m.est ? `<span class="est" title="Gissning: ${m.est} matcher upptäcktes på en gång, så kills och deaths är fördelade jämnt mellan dem.">fördelad ÷${m.est}</span>` : '');
   const kdCls = (k, d) => (k == null ? 'dim' : (d ? k / d : k) >= 1 ? 'kd-good' : 'kd-bad');
   const dateFmt = new Intl.DateTimeFormat('sv-SE', { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
   const timeFmt = new Intl.DateTimeFormat('sv-SE', { hour: '2-digit', minute: '2-digit' });
@@ -428,12 +433,13 @@
   }
 
   function renderStatus() {
-    if (!state?.lastFetch) { $('updated').textContent = 'Inte hämtat än'; return; }
+    const sc = state?.schedule;
+    const plan = sc ? ` · kollar var ${sc.interval}:e min ${sc.hours.replace('-', '–')}` : '';
+    if (!state?.lastFetch) { $('updated').textContent = 'Inget hämtat än' + plan; return; }
     const last = new Date(state.lastFetch);
-    const next = new Date(last.getTime() + (state.interval || 40) * 60000);
     const ago = Math.round((Date.now() - last) / 60000);
     const when = ago < 1 ? 'nyss' : ago < 60 ? `för ${ago} min sedan` : dateFmt.format(last);
-    $('updated').textContent = `Hämtat ${when}` + (next > Date.now() ? ` · nästa ca ${timeFmt.format(next)}` : '');
+    $('updated').textContent = `Ny data ${when}${plan}`;
   }
 
   const nickOf = (pid) => view.byId[pid]?.nick ?? '?';
@@ -461,14 +467,14 @@
       const rp = es.reduce((s, e) => s + (e.delta ?? 0), 0);
       const kd = es.filter((e) => e.k != null);
       const k = kd.reduce((s, e) => s + e.k, 0), d = kd.reduce((s, e) => s + e.d, 0);
-      return { p, n: es.length, w, l, rp, k: kd.length ? k : null, d: kd.length ? d : null, kn: kd.length };
+      return { p, n: es.length, w, l, rp, k: kd.length ? k : null, d: kd.length ? d : null, kn: kd.length, ke: kd.filter((e) => e.est).length };
     }).sort((a, b) => b.n - a.n || b.rp - a.rp);
 
     // Rekord.
     let topRp = null, topKd = null;
     for (const m of t) for (const e of m.entries) {
       if (e.delta != null && (!topRp || e.delta > topRp.e.delta)) topRp = { e, m };
-      if (e.k != null && e.d != null && (!topKd || e.k - e.d > topKd.e.k - topKd.e.d)) topKd = { e, m };
+      if (e.k != null && !e.est && (!topKd || e.k - e.d > topKd.e.k - topKd.e.d)) topKd = { e, m };
     }
     const bestDuo = (() => {
       const pairs = new Map();
@@ -484,6 +490,9 @@
       return b;
     })();
 
+    const allE = t.flatMap((m) => m.entries).filter((e) => e.k != null);
+    const tk = allE.reduce((s, e) => s + e.k, 0), td = allE.reduce((s, e) => s + e.d, 0);
+    const tEst = allE.filter((e) => e.est).length;
     const listN = lim('team', 15);
     return `
       <div class="tiles">
@@ -491,7 +500,7 @@
         <div class="tile"><div class="label">Lagmatcher</div><div class="value">${t.length}</div><div class="sub">rankade, minst 2 av er</div></div>
         <div class="tile"><div class="label">I dag</div><div class="value">${today.length}</div><div class="sub">${today.filter((m) => m.result === 'W').length} V · ${today.filter((m) => m.result === 'L').length} F</div></div>
         <div class="tile"><div class="label">Svit</div><div class="value">${streak ? streak + (sr === 'W' ? 'V' : 'F') : '–'}</div><div class="sub">längsta vinstsvit ${best}</div></div>
-        <div class="tile"><div class="label">Övriga lägen</div><div class="value">${view.sessions.length}</div><div class="sub">pass ihop (ungefärligt)</div></div>
+        <div class="tile"><div class="label">Lag-K/D</div><div class="value ${allE.length ? kdCls(tk, td) : ''}">${allE.length ? (tEst ? '≈' : '') + kdTxt(tk, td) : '–'}</div><div class="sub">${allE.length ? `${n1(Math.round(tk))}/${n1(Math.round(td))}${tEst ? ` · ${tEst} av ${allE.length} fördelade` : ''}` : 'i lagmatcher'}</div></div>
       </div>
       <div class="grid2">
         <section>
@@ -504,7 +513,7 @@
               <td class="num">${r.w}–${r.l}</td>
               <td class="num hide-sm">${r.w + r.l ? Math.round((r.w / (r.w + r.l)) * 100) + '%' : '–'}</td>
               <td class="num ${r.rp > 0 ? 'pos' : r.rp < 0 ? 'neg' : 'dim'}">${r.n ? signed(r.rp) : '–'}</td>
-              <td class="num ${kdCls(r.k, r.d)}" title="${r.kn} av ${r.n} matcher har K/D">${kdTxt(r.k, r.d)}</td>
+              <td class="num ${kdCls(r.k, r.d)}" title="${r.kn} av ${r.n} matcher har K/D, varav ${r.ke} fördelade (gissning)">${r.ke ? '≈' : ''}${kdTxt(r.k, r.d)}</td>
             </tr>`).join('')}</tbody>
           </table></div>
           <div class="records">
@@ -522,7 +531,8 @@
         </section>
       </div>
       <section id="historik">
-        <h2>Lagets matchhistorik</h2>
+        <h2>Lagets matchhistorik (simulerad)</h2>
+        <p class="dim" style="font-size:13px;margin:-4px 0 14px;line-height:1.5">Byggd av varje spelares egna rankade matcher: slutade två eller fler av er en match inom 4 minuter med samma resultat räknas det som en lagmatch. K/D märkt <span class="est">fördelad</span> är en gissning: spelaren hade flera nya matcher sedan förra kollen, så hans kills och deaths är delade jämnt mellan dem.</p>
         ${t.slice(0, listN).map(teamMatch).join('') || '<div class="panel empty"><strong>Inga lagmatcher än</strong>När två eller fler av er spelar en rankad match ihop dyker den upp här.</div>'}
         ${more('team', t.length)}
       </section>`;
@@ -531,18 +541,19 @@
   function teamMatch(m) {
     const rp = m.entries.reduce((s, e) => s + (e.delta ?? 0), 0);
     const ks = m.entries.filter((e) => e.k != null);
+    const anyEst = ks.some((e) => e.est);
     return `<details class="match">
       <summary>${badge(m.result)}
         <div><div class="mt">${dateFmt.format(m.ms)}</div><div class="ms">Ranked · ${m.entries.length} spelare · ${m.entries.map((e) => esc(nickOf(e.pid))).join(', ')}</div></div>
-        <div class="mstat hide-sm"><b>${ks.length ? ks.reduce((s, e) => s + e.k, 0) + '/' + ks.reduce((s, e) => s + e.d, 0) : '–'}</b>K/D lag</div>
+        <div class="mstat hide-sm"><b>${ks.length ? (anyEst ? '≈' : '') + n1(Math.round(ks.reduce((s, e) => s + e.k, 0) * 10) / 10) + '/' + n1(Math.round(ks.reduce((s, e) => s + e.d, 0) * 10) / 10) : '–'}</b>K/D lag${anyEst ? ' (delvis gissad)' : ''}</div>
         <div class="mstat"><b class="${rp > 0 ? 'pos' : rp < 0 ? 'neg' : ''}">${signed(rp)}</b>RP totalt</div>
         <svg class="chev" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 6l6 6-6 6"/></svg>
       </summary>
       <div class="mbody scroll"><table>
         <thead><tr><th>Spelare</th><th>RP efter</th><th>±RP</th><th>K</th><th>D</th><th>K/D</th></tr></thead>
-        <tbody>${m.entries.map((e) => `<tr><td>${esc(nickOf(e.pid))}${e.rank ? `<span class="tag">${esc(e.rank)}</span>` : ''}</td><td class="num">${e.rp}</td><td class="num ${e.delta > 0 ? 'pos' : e.delta < 0 ? 'neg' : 'dim'}">${e.delta != null ? signed(e.delta) : '–'}</td><td class="num">${e.k ?? '–'}</td><td class="num">${e.d ?? '–'}</td><td class="num ${kdCls(e.k, e.d)}">${kdTxt(e.k, e.d)}</td></tr>`).join('')}</tbody>
+        <tbody>${m.entries.map((e) => `<tr><td>${esc(nickOf(e.pid))}${e.rank ? `<span class="tag">${esc(e.rank)}</span>` : ''}</td><td class="num">${e.rp}</td><td class="num ${e.delta > 0 ? 'pos' : e.delta < 0 ? 'neg' : 'dim'}">${e.delta != null ? signed(e.delta) : '–'}</td><td class="num">${e.k != null ? (e.est ? '≈' : '') + n1(e.k) : '–'}</td><td class="num">${e.d != null ? (e.est ? '≈' : '') + n1(e.d) : '–'}</td><td class="num ${kdCls(e.k, e.d)}">${e.k != null ? (e.est ? '≈' : '') + kdTxt(e.k, e.d) : '–'}${estTag(e)}</td></tr>`).join('')}</tbody>
       </table>
-      ${ks.length < m.entries.length ? '<div class="note">K/D per match finns bara när trackern hann hämta mellan två matcher.</div>' : ''}</div>
+      ${anyEst ? '<div class="note">≈ = gissning. Spelaren hade flera nya matcher sedan förra kollen, så kills och deaths är fördelade jämnt.</div>' : ''}${ks.length < m.entries.length ? '<div class="note">Saknas K/D: matchen fanns redan när trackern började, eller så gick statistiken inte att matcha.</div>' : ''}</div>
     </details>`;
   }
 
@@ -600,6 +611,7 @@
       </div>
       <section class="psec"><h2>RP över tid</h2><div class="panel chartwrap"><div class="fig">${rpChart(p.matches)}</div></div></section>
       <section class="psec"><h2>Rankade matcher</h2>
+        ${ms.some((m) => m.est) ? '<p class="dim" style="font-size:13px;margin:-4px 0 12px">K/D märkt <span class="est">fördelad</span> är en gissning: flera matcher upptäcktes på en gång, så kills och deaths är delade jämnt.</p>' : ''}
         <div class="panel scroll"><table>
           <thead><tr><th>Tid</th><th></th><th>RP</th><th>±RP</th><th>K/D</th><th class="hide-sm">Med</th></tr></thead>
           <tbody>${ms.slice(0, n).map((m) => {
@@ -607,7 +619,7 @@
             const mates = tm ? tm.entries.filter((e) => e.pid !== p.id).map((e) => `<b>${esc(nickOf(e.pid))}</b>`).join(', ') : '<span class="dim">solo / andra</span>';
             return `<tr><td>${dateFmt.format(Date.parse(m.t))}</td><td>${badge(m.result)}</td><td class="num">${m.rp}</td>
               <td class="num ${m.delta > 0 ? 'pos' : m.delta < 0 ? 'neg' : 'dim'}">${m.delta != null ? signed(m.delta) : '–'}</td>
-              <td class="num ${kdCls(m.k, m.d)}">${m.k != null ? `${m.k}/${m.d}` : '–'}</td>
+              <td class="num ${kdCls(m.k, m.d)}">${kdPair(m)}${estTag(m)}</td>
               <td class="mates hide-sm">${mates}</td></tr>`;
           }).join('') || '<tr><td colspan="6" class="dim">Inga rankade matcher än.</td></tr>'}</tbody>
         </table></div>${more(key, ms.length)}

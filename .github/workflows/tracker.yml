@@ -2,7 +2,7 @@ name: Tracker
 
 on:
   schedule:
-    - cron: '*/20 * * * *'   # reserv; GitHubs schema är opålitligt, cron-job.org startar workflowet
+    - cron: '*/10 * * * *'   # reserv; GitHubs schema är opålitligt, cron-job.org startar workflowet
   workflow_dispatch:          # cron-job.org, knappen "Run workflow" och Uppdatera-knappen på sidan
     inputs:
       force:
@@ -37,6 +37,15 @@ jobs:
 
       - run: npm ci
 
+      # Kvoträknare och senaste kollen (inga namn, bara tider och antal). Sparas mellan körningar
+      # i Actions-cachen så att datafilen bara committas när något nytt har hänt.
+      - name: Hämta trackerns cache
+        uses: actions/cache/restore@v4
+        with:
+          path: .tracker-cache.json
+          key: tracker-cache-${{ github.run_id }}
+          restore-keys: tracker-cache-
+
       - name: Hämta statistik och uppdatera
         id: track
         run: npm run track
@@ -50,7 +59,16 @@ jobs:
           INTERVAL_MINUTES: ${{ vars.INTERVAL_MINUTES }}
           MONTHLY_LIMIT: ${{ vars.MONTHLY_LIMIT }}
           ACTIVE_HOURS: ${{ vars.ACTIVE_HOURS }}
+          ALWAYS_CHECK: ${{ vars.ALWAYS_CHECK }}
+          EXTRA_CHECKS: ${{ vars.EXTRA_CHECKS }}
           TIMEZONE: ${{ vars.TIMEZONE }}
+
+      - name: Spara trackerns cache
+        if: always() && hashFiles('.tracker-cache.json') != ''
+        uses: actions/cache/save@v4
+        with:
+          path: .tracker-cache.json
+          key: tracker-cache-${{ github.run_id }}
 
       - name: Spara datafilen
         if: steps.track.outputs.changed == 'true'
