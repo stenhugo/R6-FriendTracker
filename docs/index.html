@@ -198,6 +198,7 @@
   footer { margin-top: 36px; color: var(--muted); font-size: 12px; text-align: center; line-height: 1.6; }
 
   @media (max-width: 900px) {
+    #lagrank .tiles { grid-template-columns: repeat(2, 1fr) !important; }
     .tiles { grid-template-columns: repeat(2, 1fr); }
     .tile.hero { grid-column: span 2; }
     .grid2 { grid-template-columns: 1fr; }
@@ -444,6 +445,31 @@
     return { players, byId, team, teamOf, sessions };
   }
 
+  /* ---------- Lagets rank: snittet av allas RP över tid ---------- */
+  function teamRankSeries() {
+    const ev = [];
+    for (const p of view.players) for (const m of p.matches) if (m.rp >= 1000) ev.push({ ms: Date.parse(m.t), t: m.t, pid: p.id, rp: m.rp });
+    ev.sort((a, b) => a.ms - b.ms);
+    const latest = new Map();
+    const out = [];
+    for (const e of ev) {
+      latest.set(e.pid, e.rp);
+      if (latest.size < Math.min(2, view.players.length)) continue;
+      const avg = Math.round([...latest.values()].reduce((s, v) => s + v, 0) / latest.size);
+      const prev = out[out.length - 1];
+      // Flera matcher som slutar samtidigt (lagmatch) blir en punkt.
+      if (prev && e.ms - Date.parse(prev.t) <= TEAM_WINDOW && prev.n === latest.size) { prev.rp = avg; prev.who += ', ' + nickOf(e.pid); }
+      else out.push({ t: e.t, rp: avg, n: latest.size, who: nickOf(e.pid) });
+    }
+    for (let i = 0; i < out.length; i++) {
+      const d = i ? out[i].rp - out[i - 1].rp : null;
+      out[i].delta = d;
+      out[i].result = d == null ? null : d > 0 ? 'W' : d < 0 ? 'L' : null;
+      out[i].who = `snitt av ${out[i].n} spelare, ändrat av ${out[i].who}`;
+    }
+    return out;
+  }
+
   /* ---------- Rendering ---------- */
   function render() {
     view = derive(state?.v === 2 ? state : { players: {} });
@@ -561,6 +587,29 @@
           </div>
         </section>
       </div>
+      ${(() => {
+        const withRp = view.players.filter((p) => p.current.rp >= 1000);
+        if (!withRp.length) return '';
+        const avg = Math.round(withRp.reduce((s, p) => s + p.current.rp, 0) / withRp.length);
+        const series = teamRankSeries();
+        const weekAgo = Date.now() - 7 * 864e5;
+        const before = [...series].reverse().find((x) => Date.parse(x.t) <= weekAgo);
+        const change = before ? avg - before.rp : null;
+        const t = tierOf(avg);
+        const hi = withRp.reduce((a, b) => (b.current.rp > a.current.rp ? b : a));
+        const lo = withRp.reduce((a, b) => (b.current.rp < a.current.rp ? b : a));
+        return `<section class="psec" id="lagrank">
+          <h2>Lagets rank</h2>
+          <div class="tiles" style="grid-template-columns:repeat(4,1fr)">
+            <div class="tile hero"><div class="label">Lagrank (snitt)</div><div class="value" style="color:${t?.color ?? 'inherit'}">${rankLabel(avg)}</div><div class="sub">${avg} RP i snitt · ${withRp.length} spelare</div></div>
+            <div class="tile"><div class="label">Senaste 7 dagarna</div><div class="value ${change > 0 ? 'pos' : change < 0 ? 'neg' : ''}">${change == null ? '–' : signed(change)}</div><div class="sub">RP i snitt</div></div>
+            <div class="tile"><div class="label">Högst</div><div class="value" style="font-size:22px;color:${tierOf(hi.current.rp)?.color}">${rankLabel(hi.current.rp)}</div><div class="sub">${esc(hi.nick)} · ${hi.current.rp} RP</div></div>
+            <div class="tile"><div class="label">Lägst</div><div class="value" style="font-size:22px;color:${tierOf(lo.current.rp)?.color}">${rankLabel(lo.current.rp)}</div><div class="sub">${esc(lo.nick)} · ${lo.current.rp} RP</div></div>
+          </div>
+          <div class="panel chartwrap"><div class="fig" id="rpfig" data-team="1"></div></div>
+          <p class="dim" style="font-size:12px;margin:8px 2px 0;line-height:1.5">Snittet av allas senaste RP. Grafen flyttar sig varje gång någon spelar en rankad match. Placeringsmatcher räknas inte.</p>
+        </section>`;
+      })()}
       <section id="historik">
         <h2>Lagets matchhistorik (simulerad)</h2>
         <p class="dim" style="font-size:13px;margin:-4px 0 14px;line-height:1.5">Byggd av varje spelares egna rankade matcher: slutade två eller fler av er en match inom 4 minuter med samma resultat räknas det som en lagmatch. K/D märkt <span class="est">fördelad</span> är en gissning: spelaren hade flera nya matcher sedan förra kollen, så hans kills och deaths är delade jämnt mellan dem.</p>
@@ -598,9 +647,9 @@
     </li>`;
   }
 
-  function rpChart(matches, width = 800) {
+  function rpChart(matches, width = 800, limit = 60) {
     // Placeringsmatcher (0 RP, "Unranked") hoppas över i grafen.
-    const pts = matches.filter((m) => m.rp >= 1000).slice(-60);
+    const pts = matches.filter((m) => m.rp >= 1000).slice(-limit);
     if (pts.length < 2) return '<div class="empty">För få matcher för en graf än.</div>';
     const W = Math.max(320, Math.round(width)), H = 300, P = { l: 48, r: W < 500 ? 78 : 92, t: 12, b: 26 };
     const rps = pts.map((m) => m.rp);
@@ -626,7 +675,7 @@
     return `<svg class="rp-svg" viewBox="0 0 ${W} ${H}" role="img" aria-label="RP över tid med rankgränser">
       ${bands.join('')}
       <path d="${path}" fill="none" stroke="#e7ebf0" stroke-width="2" stroke-linejoin="round" vector-effect="non-scaling-stroke"/>
-      ${pts.map((m, i) => `<circle cx="${x(i)}" cy="${y(m.rp)}" r="3.5" fill="${m.result === 'W' ? '#3ccf8e' : m.result === 'L' ? '#ff5a5f' : '#8793a3'}" stroke="#0b0e13" stroke-width="1.5"><title>${dateFmt.format(Date.parse(m.t))}: ${m.rp} RP · ${rankLabel(m.rp)}${m.delta != null ? ' (' + signed(m.delta) + ')' : ''}</title></circle>`).join('')}
+      ${pts.length > 90 ? '' : pts.map((m, i) => `<circle cx="${x(i)}" cy="${y(m.rp)}" r="3.5" fill="${m.result === 'W' ? '#3ccf8e' : m.result === 'L' ? '#ff5a5f' : '#8793a3'}" stroke="#0b0e13" stroke-width="1.5"><title>${dateFmt.format(Date.parse(m.t))}: ${m.rp} RP · ${rankLabel(m.rp)}${m.delta != null ? ' (' + signed(m.delta) + ')' : ''}${m.who ? ' · ' + esc(m.who) : ''}</title></circle>`).join('')}
       <text x="${P.l}" y="${H - 6}">${dayFmt.format(Date.parse(pts[0].t))}</text>
       <text x="${W - P.r}" y="${H - 6}" text-anchor="end">${dayFmt.format(Date.parse(pts[pts.length - 1].t))}</text>
     </svg>`;
@@ -636,6 +685,7 @@
   function drawChart() {
     const fig = $('rpfig');
     if (!fig) return;
+    if (fig.dataset.team) { fig.innerHTML = rpChart(teamRankSeries(), fig.clientWidth, 200); return; }
     const p = view.byId[fig.dataset.pid];
     if (p) fig.innerHTML = rpChart(p.matches, fig.clientWidth);
   }
