@@ -54,8 +54,10 @@ export async function runOnce({ state, cache, players, provider, now, force = fa
 
   const { probes, fixedFound } = pickProbes(players, now, { fixed: opts.fixed ?? DEFAULT_FIXED, extra: opts.extra ?? 1, interval: opts.interval ?? 20 });
   const d = decide({ quota: c.quota, lastCheck: c.lastCheck, now, force, probeCost: probes.length, opts });
+  const fixedWanted = (opts.fixed ?? DEFAULT_FIXED).length;
+  // Syns som en varning på körningen i GitHub (utan namn).
+  if (fixedFound < fixedWanted) log(`::warning::Bara ${fixedFound} av ${fixedWanted} spelare i ALWAYS_CHECK finns i PLAYERS. Kolla stavningen.`);
   if (!d.run) return { state: next, cache: c, changed: false, reason: d.reason, calls: 0, checked: 0, fetchedAll: false };
-  if (!force && fixedFound < (opts.fixed ?? DEFAULT_FIXED).length) log(`Varning: ${fixedFound} av ${(opts.fixed ?? DEFAULT_FIXED).length} fasta spelare hittades i PLAYERS.`);
 
   let calls = 0;
   let changed = false;
